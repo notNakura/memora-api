@@ -3,7 +3,7 @@
 // each change has its own savepoint so a rejected change never undoes the others.
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
-import { VISIBLE_DECKS } from '../decks/visibility.js';
+import { STUDIABLE_CARDS, VISIBLE_DECKS } from '../decks/visibility.js';
 import { addAnswer, addAttempt, isRetake, settleAttempts, updateAttempt } from './attempts.js';
 import { type PushedCards, recomputeCardStates, storeStateWithoutHistory } from './card-state.js';
 import { SCOPE } from './pull.js';
@@ -119,17 +119,39 @@ async function assertCardVisible(client: PoolClient, userId: number, cardId: unk
   if (!rowCount) reject(REASONS.deckNotVisible);
 }
 
+/**
+ * Cards of the batch whose progress is accepted. Read once, before the first change: a subscription removed later in
+ * the same batch still counts, and the changes of the batch cannot vouch for each other.
+ */
+async function studiableCards(client: PoolClient, userId: number, changes: Change[]) {
+  const cardIds = changes.map((c) => Number(c.payload.card_id)).filter((id) => Number.isInteger(id) && id > 0 && id <= 2_147_483_647);
+  if (!cardIds.length) return new Set<number>();
+  const { rows } = await client.query<{ card_id: number }>(STUDIABLE_CARDS, [userId, [...new Set(cardIds)]]);
+  return new Set(rows.map((r) => r.card_id));
+}
+
 type Outcome = { status: 'applied' | 'duplicate'; conflict?: true; serverId?: number };
 
 /** What the replay needs to trust a review: its UUID, the card and its date. */
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-async function applyChange(client: PoolClient, change: Change, userId: number, pushed: PushedCards): Promise<Outcome> {
+async function applyChange(
+  client: PoolClient,
+  change: Change,
+  userId: number,
+  pushed: PushedCards,
+  studiable: Set<number>,
+): Promise<Outcome> {
   const { table, op } = change;
   const payload = { ...change.payload };
   if (DOWNLOAD_TABLES.has(table)) reject(REASONS.downloadOnly);
   if (ONLINE_ONLY_TABLES.has(table)) reject(REASONS.onlineOnly);
   if (!(UPLOAD_TABLES as readonly string[]).includes(table)) reject(REASONS.unknownTable);
+
+  /** After the insert, so what the server already has is still a duplicate; the savepoint undoes a rejected one. */
+  const assertStudiable = () => {
+    if (!studiable.has(Number(payload.card_id))) reject(REASONS.deckNotVisible);
+  };
 
   switch (table) {
     case 'review_log': {
@@ -144,6 +166,7 @@ async function applyChange(client: PoolClient, change: Change, userId: number, p
         reject(REASONS.invalid);
       }
       const status = await insertOnce(client, table, payload);
+      if (status === 'applied') assertStudiable();
       if (status === 'applied' && payload.source !== 'practice') {
         const cardId = payload.card_id as number;
         const reviews = pushed.reviews.get(cardId) ?? new Set();
@@ -161,13 +184,16 @@ async function applyChange(client: PoolClient, change: Change, userId: number, p
       }
       return reject(REASONS.notAllowed);
 
-    case 'challenge_card':
+    case 'challenge_card': {
       if (op !== 'insert') reject(REASONS.notAllowed);
       await assertOwnRow(client, 'SELECT 1 FROM challenge WHERE challenge_id = $1 AND student_id = $2', [
         payload.challenge_id,
         userId,
       ]);
-      return { status: await insertOnce(client, table, payload) };
+      const status = await insertOnce(client, table, payload);
+      if (status === 'applied') assertStudiable();
+      return { status };
+    }
 
     case 'attempt':
       own(payload, 'student_id', userId);
@@ -184,6 +210,7 @@ async function applyChange(client: PoolClient, change: Change, userId: number, p
       if (!Number.isInteger(payload.card_id)) reject(REASONS.invalid);
       const cardId = payload.card_id as number;
       const outcome = await storeStateWithoutHistory(client, userId, cardId, payload);
+      assertStudiable(); // a card with a stored state always passes
       if (outcome === 'logged') pushed.states.set(cardId, { changeId: change.id, payload });
       return outcome === 'conflict' ? { status: 'applied', conflict: true } : { status: 'applied' };
     }
@@ -264,12 +291,13 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
     // One push at a time per student: two phones at once must not compute a card without each other's reviews.
     await client.query('SELECT 1 FROM app_user WHERE user_id = $1 FOR NO KEY UPDATE', [userId]);
     const settle = async () => pushed.graded.push(...(await settleAttempts(client, userId)));
+    const studiable = await studiableCards(client, userId, changes);
     for (const change of changes) {
       // The first attempt and the reviews of its plan may come in this same batch, and they decide whether there is a second.
       if (change.table === 'attempt' && isRetake(change.payload)) await settle();
       await client.query('SAVEPOINT change');
       try {
-        const outcome = await applyChange(client, change, userId, pushed);
+        const outcome = await applyChange(client, change, userId, pushed, studiable);
         await client.query('RELEASE SAVEPOINT change');
         if (outcome.conflict) conflicts += 1;
         results.push({ id: change.id, ...outcome });
