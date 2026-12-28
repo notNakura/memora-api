@@ -36,7 +36,7 @@ export type MembershipRow = {
   role: MembershipRole;
   status: MembershipStatus;
   area_id: number | null;
-  section_count: number; // active enrollments of this user in that institution
+  section_count: number; // sections taught (teacher) or active enrollments (other roles) in that institution
 };
 
 export type EnrollmentStatus = 'invited' | 'pending' | 'active';
@@ -198,11 +198,12 @@ export function createUserRepository(pool: Pool) {
     async listMemberships(id: number, db: Db = pool): Promise<MembershipRow[]> {
       const { rows } = await db.query<MembershipRow>(
         `SELECT m.institution_id, i.name AS institution_name, i.type AS institution_type, m.role, m.status, m.area_id,
-                (SELECT COUNT(*)::int FROM enrollment e
-                   JOIN section s ON s.section_id = e.section_id
+                (SELECT COUNT(*)::int FROM section s
                    JOIN academic_term t ON t.term_id = s.term_id
-                 WHERE e.student_id = m.user_id AND e.status = 'active'
-                   AND t.institution_id = m.institution_id) AS section_count
+                 WHERE t.institution_id = m.institution_id
+                   AND CASE WHEN m.role = 'teacher' THEN s.teacher_id = m.user_id AND NOT s.is_archived
+                       ELSE EXISTS (SELECT 1 FROM enrollment e WHERE e.section_id = s.section_id
+                                       AND e.student_id = m.user_id AND e.status = 'active') END) AS section_count
          FROM membership m JOIN institution i ON i.institution_id = m.institution_id
          WHERE m.user_id = $1 AND m.status IN ('invited', 'pending', 'active')
          ORDER BY m.membership_id`,

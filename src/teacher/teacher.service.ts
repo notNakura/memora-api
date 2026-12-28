@@ -696,6 +696,35 @@ export function createTeacherService(pool: Pool) {
       };
     },
 
+    /**
+     * RF-45: an active student out of the section. What they studied stays, and the log keeps the status they had, so
+     * /sync/push still accepts what they studied offline. With the code they can only ask to join again (sections.service.ts).
+     */
+    async removeStudent(actor: Actor, sectionId: number, studentId: number): Promise<void> {
+      await withTransaction(pool, async (client) => {
+        const s = await teacherSection(client, actor.institutionId, actor.userId, sectionId, true);
+        const { rows } = await client.query<{ name: string }>(
+          `UPDATE enrollment e SET status = 'removed', ended_at = LOCALTIMESTAMP
+             FROM app_user u
+            WHERE e.section_id = $1 AND e.student_id = $2 AND e.status = 'active' AND u.user_id = e.student_id
+           RETURNING concat_ws(' ', u.first_names, u.last_names) AS name`,
+          [sectionId, studentId],
+        );
+        if (!rows[0]) throw studentNotFound();
+        const place = `${s.subject_name} · ${s.section_name}`;
+        await notify(client, studentId, 'Te retiraron de una sección', `Ya no estás en ${place}. Tu historial se conserva.`, null);
+        await audit(client, {
+          userId: actor.userId,
+          institutionId: actor.institutionId,
+          action: 'student_removed',
+          tableName: 'enrollment',
+          recordId: `${sectionId}-${studentId}`,
+          oldValue: { status: 'active' },
+          newValue: { status: 'removed', name: rows[0].name },
+        });
+      });
+    },
+
     /** RF-46 (CU-23 step 5, 5a): unlocks a unit of the section's subject with a reason; audited. */
     async unlockUnit(actor: Actor, sectionId: number, studentId: number, unitId: number, reason: string) {
       return withTransaction(pool, async (client) => {

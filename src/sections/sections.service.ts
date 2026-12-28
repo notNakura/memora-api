@@ -90,16 +90,38 @@ async function wasRemoved(db: Pool | PoolClient, institutionId: number, userId: 
 }
 
 /**
+ * The teacher removed them and nobody let them in since. The status alone forgets it: asking to join again and then
+ * withdrawing the request, or having it rejected, leaves the row as left or rejected.
+ */
+async function wasRemovedFromSection(db: Pool | PoolClient, sectionId: number, userId: number): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM audit_log l
+      WHERE l.table_name = 'enrollment' AND l.record_id = $1 AND l.new_value::jsonb ->> 'status' = 'removed'
+        AND NOT EXISTS (SELECT 1 FROM audit_log x
+              WHERE x.table_name = 'enrollment' AND x.record_id = $1 AND x.audit_id > l.audit_id
+                AND (x.old_value::jsonb ->> 'status' IN ('active', 'invited') OR x.new_value::jsonb ->> 'status' = 'active'))`,
+    [`${sectionId}-${userId}`],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/**
  * RF-63: open -> active; approval -> pending; roster -> active only for an invited enrollment of this
  * user, otherwise pending. A pending or active enrollment is "already" (CU-35 6b). RF-65: a full section
  * accepts no more joins. Someone removed from the section or from its institution waits for approval,
  * whatever the mode (a removal is never undone by the person alone).
  */
-function decide(section: SectionRow, current: EnrollmentStatus | null, removedFromInstitution: boolean): JoinOutcome {
+function decide(
+  section: SectionRow,
+  current: EnrollmentStatus | null,
+  removedFromInstitution: boolean,
+  removedFromSection: boolean,
+): JoinOutcome {
   if (current === 'pending' || current === 'active') return 'already';
   if (section.capacity !== null && section.active_count >= section.capacity) throw sectionFull();
   if (current === 'removed' || removedFromInstitution) return 'pending';
   if (current === 'invited') return 'active';
+  if (removedFromSection) return 'pending';
   return section.join_mode === 'open' ? 'active' : 'pending';
 }
 
@@ -118,6 +140,7 @@ export function createSectionsService(pool: Pool) {
         s,
         await enrollmentStatus(pool, s.section_id, userId),
         await wasRemoved(pool, s.institution_id, userId),
+        await wasRemovedFromSection(pool, s.section_id, userId),
       );
       return {
         code: s.join_code,
@@ -145,6 +168,7 @@ export function createSectionsService(pool: Pool) {
             s,
             await enrollmentStatus(client, s.section_id, userId),
             await wasRemoved(client, s.institution_id, userId),
+            await wasRemovedFromSection(client, s.section_id, userId),
           );
           if (outcome === 'already') return outcome;
 

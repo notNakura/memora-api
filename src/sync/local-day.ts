@@ -5,6 +5,9 @@ const OFFSET_HOURS = 4;
 /** YYYY-MM-DD. */
 export const localDay = (at: Date) => new Date(at.getTime() - OFFSET_HOURS * 3_600_000).toISOString().slice(0, 10);
 
+/** "2026-09-30T18:00:00": the time it is there, without zone, as the expiry of the join codes is stored. */
+export const localTime = (at: Date) => new Date(at.getTime() - OFFSET_HOURS * 3_600_000).toISOString().slice(0, 19);
+
 const MONTHS = 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre'.split(' ');
 /** "el 28 de diciembre a las 6:00 p. m.", for a text that is read later. */
 export function localMoment(at: Date) {

@@ -71,6 +71,27 @@ describe('PATCH /me', () => {
 });
 
 describe('GET /me onboarding fields', () => {
+  it('counts the sections a person teaches in their teacher membership, and those they study in the student one', async () => {
+    const person = await signUpComplete(ctx);
+    await ctx.pool.query(
+      `INSERT INTO membership (user_id, institution_id, role, status) VALUES ($1, 1, 'teacher', 'active'), ($1, 1, 'student', 'active')`,
+      [person.id],
+    );
+    const { rows } = await ctx.pool.query(
+      `INSERT INTO section (subject_id, term_id, name, join_code, teacher_id, is_archived) VALUES
+         (1, 1, 'Dicta 1', 'MED234', $1, FALSE), (2, 1, 'Dicta 2', 'MEE234', $1, FALSE),
+         (2, 1, 'Dicta 3', 'MEF234', $1, TRUE), (1, 1, 'Estudia', 'MEG234', NULL, FALSE)
+       RETURNING section_id`,
+      [person.id],
+    );
+    await ctx.pool.query('INSERT INTO enrollment (section_id, student_id) VALUES ($1, $2)', [rows[3].section_id, person.id]);
+    const res = await me(person.accessToken);
+    expect(res.body.user.memberships.map((m: { role: string; sectionCount: number }) => [m.role, m.sectionCount])).toEqual([
+      ['teacher', 2],
+      ['student', 1],
+    ]);
+  });
+
   it('adds institutionType and sectionCount to memberships and lists invited/pending/active enrollments', async () => {
     const person = await signUpComplete(ctx);
     const id = person.id;

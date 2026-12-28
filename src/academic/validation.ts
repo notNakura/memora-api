@@ -1,5 +1,6 @@
 // Request bodies of Gestión académica (35); limits follow database/memora_postgresql.sql.
 import { z } from 'zod';
+import { localTime } from '../sync/local-day.js';
 
 /** Trimmed text with inner spaces collapsed, required and at most `max` characters. */
 const text = (required: string, max: number, tooLong: string) =>
@@ -81,7 +82,9 @@ export const createSectionSchema = z.object({
   name: sectionName,
   joinMode: joinMode.optional(),
   capacity: capacity.optional(),
-  codeExpiresAt: codeExpiresAt.optional(),
+  codeExpiresAt: codeExpiresAt
+    .refine((v) => v === null || v > localTime(new Date()), 'La fecha de vencimiento no puede estar en el pasado.')
+    .optional(),
   teacherId: teacherId.optional(),
 });
 

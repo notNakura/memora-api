@@ -696,6 +696,111 @@ describe('GET /sections/:sectionId/students/:studentId (screen 28, RF-38, CU-23)
   });
 });
 
+describe('DELETE /sections/:sectionId/students/:studentId (RF-45)', () => {
+  const remove = (w: World, studentId: number | string, who: Person = w.teacher) =>
+    auth(request(app).delete(`${base(w)}/sections/${w.sectionId}/students/${studentId}`), who);
+  const enrollment = async (w: World, studentId: number) =>
+    (await q(`SELECT status, ended_at IS NOT NULL AS ended FROM enrollment WHERE section_id = $1 AND student_id = $2`, [w.sectionId, studentId]))[0];
+
+  it('retires an active student: enrollment removed, history kept, audited, notified and out of their phone', async () => {
+    const w = await world({ joinMode: 'open' });
+    const student = await addStudent(w, 'active', { firstNames: 'Carla', lastNames: 'Rojas' });
+    const classmate = await addStudent(w);
+    const { deckId, cards } = await addDeck(w);
+    await setState(student.id, cards[0].cardId, 'review');
+    await addReview(student.id, cards[0].cardId, 1);
+    const pulled = async () => (await auth(request(ctx.app).get('/sync/pull'), student)).body.tables;
+    expect((await pulled()).section).toHaveLength(1);
+
+    const res = await remove(w, student.id);
+    expect(res.status).toBe(204);
+    expect(res.body).toEqual({});
+    expect(await enrollment(w, student.id)).toEqual({ status: 'removed', ended: true });
+    expect(await enrollment(w, classmate.id)).toEqual({ status: 'active', ended: false });
+    expect(await q('SELECT 1 FROM review_log WHERE student_id = $1', [student.id])).toHaveLength(1);
+    expect(await q(`SELECT status FROM membership WHERE user_id = $1`, [student.id])).toEqual([{ status: 'active' }]);
+    const audits = await auditRows('student_removed', `${w.sectionId}-${student.id}`);
+    expect(audits).toEqual([
+      {
+        user_id: w.teacher.id,
+        institution_id: w.institutionId,
+        table_name: 'enrollment',
+        old_value: JSON.stringify({ status: 'active' }),
+        new_value: JSON.stringify({ status: 'removed', name: 'Carla Rojas' }),
+      },
+    ]);
+    expect(await q('SELECT type, title, body, link FROM notification WHERE user_id = $1', [student.id])).toEqual([
+      {
+        type: 'membership_update',
+        title: 'Te retiraron de una sección',
+        body: 'Ya no estás en Sistemas de Información III · Sección 1. Tu historial se conserva.',
+        link: null,
+      },
+    ]);
+    const after = await pulled();
+    expect(after.section).toEqual([]);
+    expect(after.deck_assignment).toEqual([]);
+    expect(after.deck.map((d: { deck_id: number }) => d.deck_id)).not.toContain(deckId);
+    expect((await get(`${base(w)}/sections/${w.sectionId}`, w.teacher)).body.students.map((s: { studentId: number }) => s.studentId)).toEqual([classmate.id]);
+
+    const again = await remove(w, student.id);
+    expect(again.status).toBe(404);
+    expect(again.body.error.code).toBe('STUDENT_NOT_FOUND');
+  });
+
+  it('with the code of an open section they can only ask to join, also after withdrawing or losing that request', async () => {
+    const w = await world({ joinMode: 'open' });
+    const [{ join_code: code }] = await q<{ join_code: string }>('SELECT join_code FROM section WHERE section_id = $1', [w.sectionId]);
+    const student = await addStudent(w);
+    const join = async () => (await auth(request(ctx.app).post('/sections/join'), student).send({ code })).body.result;
+    const leave = () => auth(request(ctx.app).post(`/sections/${w.sectionId}/leave`), student);
+    const decide = (decision: string) =>
+      post(`${base(w)}/sections/${w.sectionId}/requests/decision`, w.teacher, { decision, studentIds: [student.id] });
+    await remove(w, student.id);
+    expect(await join()).toBe('pending');
+    await leave();
+    expect(await enrollment(w, student.id)).toEqual({ status: 'left', ended: true });
+    expect(await join()).toBe('pending');
+    await decide('reject');
+    expect((await auth(request(ctx.app).get(`/sections/by-code/${code}`), student)).body.section.outcome).toBe('pending');
+    expect(await join()).toBe('pending');
+    // Once the teacher lets them in, the removal is over.
+    await decide('approve');
+    await leave();
+    expect(await join()).toBe('active');
+  });
+
+  it('is only for the teacher of the section and an active student (404), never in a suspended institution (403)', async () => {
+    const w = await world();
+    const student = await addStudent(w);
+    const pending = await addStudent(w, 'pending');
+    const colleague = await signUpComplete(ctx);
+    await addMembership(colleague.id, w.institutionId, 'teacher');
+    const stranger = await world();
+
+    expect((await request(app).delete(`${base(w)}/sections/${w.sectionId}/students/${student.id}`)).status).toBe(401);
+    for (const [who, status, code] of [
+      [colleague, 404, 'SECTION_NOT_FOUND'],
+      [student, 403, 'ROLE_REQUIRED'],
+      [w.admin, 403, 'ROLE_REQUIRED'],
+      [stranger.teacher, 403, 'NOT_A_MEMBER'],
+    ] as const) {
+      const res = await remove(w, student.id, who);
+      expect([res.status, res.body.error.code]).toEqual([status, code]);
+    }
+    for (const id of [pending.id, colleague.id, 2_000_000_000]) {
+      const res = await remove(w, id);
+      expect([res.status, res.body.error.code]).toEqual([404, 'STUDENT_NOT_FOUND']);
+    }
+    expect((await remove(w, 'abc')).status).toBe(400);
+    await q(`UPDATE institution SET status = 'suspended' WHERE institution_id = $1`, [w.institutionId]);
+    const suspended = await remove(w, student.id);
+    expect([suspended.status, suspended.body.error.code]).toEqual([403, 'INSTITUTION_SUSPENDED']);
+    expect(await enrollment(w, student.id)).toEqual({ status: 'active', ended: false });
+    expect(await enrollment(w, pending.id)).toEqual({ status: 'pending', ended: false });
+  });
+});
+
 describe('POST /sections/:sectionId/students/:studentId/unlocks (RF-46, CU-23 5a)', () => {
   it('unlocks a unit of the section’s subject with a reason; audited', async () => {
     const w = await world();
@@ -775,7 +880,7 @@ describe('roster CSV (RF-48, docs/06_importacion_csv.md)', () => {
     expect(await q(`SELECT 1 FROM app_user WHERE email = 'daniela.nueva@gmail.com'`)).toHaveLength(0);
   });
 
-  it('rejects files without the required columns, teachers in the rol column and other sections', async () => {
+  it('rejects files without the required columns and other sections; every row is a student, whatever its rol says', async () => {
     const w = await world();
     const missing = await post(`${base(w)}/sections/${w.sectionId}/roster/preview`, w.teacher, { csv: 'cedula,nombres\nV-1,A' });
     expect(missing.status).toBe(400);
@@ -787,9 +892,14 @@ describe('roster CSV (RF-48, docs/06_importacion_csv.md)', () => {
     ].join('\r\n');
     const res = await post(`${base(w)}/sections/${w.sectionId}/roster/preview`, w.teacher, { csv });
     expect(res.body.rows.map((r: { error?: string }) => r.error)).toEqual([
-      'Desde Invitar a la sección solo se cargan estudiantes.',
+      undefined,
       'El código de sección no corresponde a esta sección.',
     ]);
+    const imported = await post(`${base(w)}/sections/${w.sectionId}/roster`, w.teacher, { csv });
+    expect(imported.body).toMatchObject({ imported: 1, errorCount: 1 });
+    expect(
+      await q(`SELECT m.role FROM membership m JOIN app_user u USING (user_id) WHERE u.email = 'ana.paz@gmail.com'`),
+    ).toEqual([{ role: 'student' }]);
   });
 
   it('imports the valid rows: preloaded accounts and invited enrollments, active for verified accounts; audited', async () => {
