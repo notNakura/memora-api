@@ -87,6 +87,7 @@ describe('GET /sync/pull', () => {
   });
 
   it('with ?since only returns notifications created after the cursor', async () => {
+    await ctx.pool.query(`UPDATE notification SET created_at = created_at - INTERVAL '10 minutes'`);
     const first = await pull(ctx, luis);
     await ctx.pool.query(
       `INSERT INTO notification (user_id, type, title, body, created_at)
@@ -97,6 +98,23 @@ describe('GET /sync/pull', () => {
     expect(res.body.tables.notification.map((n: Row) => n.title)).toEqual(['Nuevo aviso']);
     // Status-bearing tables without updated_at always come in full.
     expect(ids(res.body.tables.institution, 'institution_id')).toEqual([1, 2]);
+  });
+
+  it('a notification being saved during a pull comes in the next one', async () => {
+    const saving = await ctx.pool.connect();
+    try {
+      await saving.query('BEGIN');
+      await saving.query(
+        `INSERT INTO notification (user_id, type, title, body) VALUES (3, 'membership_update', 'Guardado a la vez', 'Cuerpo')`,
+      );
+      const during = await pull(ctx, luis);
+      const titles = (res: request.Response) => res.body.tables.notification.map((n: Row) => n.title);
+      expect(titles(during)).not.toContain('Guardado a la vez');
+      await saving.query('COMMIT');
+      expect(titles(await pull(ctx, luis, during.body.cursor))).toContain('Guardado a la vez');
+    } finally {
+      saving.release();
+    }
   });
 
   it('rejects a cursor that is not a date', async () => {

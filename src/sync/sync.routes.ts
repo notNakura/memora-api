@@ -46,7 +46,8 @@ export function syncRouter(auth: AuthService, pool: Pool): Router {
 
   router.get('/sync/pull', ...allowed, async (req, res) => {
     const { since } = parseBody(pullSchema, { since: req.query.since });
-    await notifyClosing(pool, req.userId!);
+    // Without this reminder the download is still worth it; the next one tries again.
+    await notifyClosing(pool, req.userId!).catch((err) => console.error('Closing notices failed:', err));
     res.json(await pullChanges(pool, req.userId!, since ?? null));
   });
 

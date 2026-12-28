@@ -4,7 +4,9 @@
 // scoping middleware may replace this later, but these queries never depend on it.
 //
 // Cursor: the server's LOCALTIMESTAMP at the start of the pull. Per table:
-//   * notification: incremental, rows with created_at > since (the only table that grows without bound).
+//   * notification: incremental (the only table that grows without bound). created_at is when its transaction began, so
+//     one saved during a pull is older than that cursor: the last minutes before it are sent again. The phone replaces
+//     them by id and keeps its own read_at.
 //   * every other table is sent in full on each pull: they have no updated_at, are small per user, and
 //     carry statuses (institution.status, membership.status, enrollment.status, assessment.status...) that
 //     change in place, so a created-at filter would miss suspensions and removals.
@@ -105,6 +107,9 @@ const COMPUTED: Record<string, string> = {
                                        FROM assessment a WHERE a.assessment_id = t.assessment_id))`,
 };
 
+/** Longer than any transaction that creates notifications. */
+const OVERLAP_MINUTES = 5;
+
 export type PullResult = { cursor: string; tables: Record<string, Record<string, unknown>[]> };
 
 async function selectRows(client: PoolClient, table: string, where: string, params: unknown[]) {
@@ -133,7 +138,7 @@ export async function pullChanges(pool: Pool, userId: number, since: string | nu
     tables.notification = await selectRows(
       client,
       'notification',
-      `t.user_id = $1 AND ($2::timestamp IS NULL OR t.created_at > $2::timestamp)`,
+      `t.user_id = $1 AND ($2::timestamp IS NULL OR t.created_at > $2::timestamp - INTERVAL '${OVERLAP_MINUTES} minutes')`,
       [userId, since],
     );
     await client.query('COMMIT');
