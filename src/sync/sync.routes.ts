@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { requireCompleteProfile } from '../auth/auth.routes.js';
 import type { AuthService } from '../auth/auth.service.js';
 import { parseBody } from '../auth/validation.js';
+import { awardBadges } from '../badges/badges.js';
 import { largeJson } from '../http/large-json.js';
 import { notifyClosing } from '../notices/notices.js';
 import { pullChanges } from './pull.js';
@@ -46,8 +47,10 @@ export function syncRouter(auth: AuthService, pool: Pool): Router {
 
   router.get('/sync/pull', ...allowed, async (req, res) => {
     const { since } = parseBody(pullSchema, { since: req.query.since });
-    // Without this reminder the download is still worth it; the next one tries again.
+    // Without them the download is still worth it; the next one tries again.
     await notifyClosing(pool, req.userId!).catch((err) => console.error('Closing notices failed:', err));
+    // For whoever met a badge without sending anything: before badges existed, or because their decks changed.
+    await awardBadges(pool, req.userId!).catch((err) => console.error('Badges failed:', err));
     res.json(await pullChanges(pool, req.userId!, since ?? null));
   });
 

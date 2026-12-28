@@ -41,6 +41,8 @@ con zod y pruebas con Vitest y Supertest.
   administrador en moderación. Quien reportó recibe un aviso con la respuesta, que cita la tarjeta solo si todavía puede verla.
 - Avisos de evaluación nueva, por cerrar (un día antes), nota publicada y aval de un mazo, para quien sigue en la sección. Los de
   cierre se crean cuando la persona sincroniza, así que no necesitan ningún proceso programado.
+- Insignias: «Unidad dominada», «Siete días» y «Primer reto superado». Se entregan una sola vez al sincronizar y no se quitan. La
+  regla está en `docs/05_logica_fsrs.md` de memora-app. Al arrancar, el servidor agrega al catálogo las que falten en la base.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
   Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
