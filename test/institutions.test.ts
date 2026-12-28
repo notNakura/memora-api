@@ -131,7 +131,7 @@ describe('POST /institutions/join', () => {
       { institution_id: inst.institutionId, role: 'teacher', status: 'pending' },
     ]);
     expect(await notificationRows(inst.adminId)).toEqual([
-      { type: 'join_request', body: expect.stringContaining('Julio Paz'), link: 'usuarios' },
+      { type: 'join_request', body: expect.stringContaining('Julio Paz'), link: `usuarios/institucion/${inst.institutionId}` },
     ]);
   });
 

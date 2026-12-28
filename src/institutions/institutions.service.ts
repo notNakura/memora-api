@@ -98,7 +98,7 @@ export function createInstitutionsService(pool: Pool) {
           await notifyJoinRequest(
             client,
             userId,
-            admins.map((id) => ({ userId: id, link: 'usuarios' })),
+            admins.map((id) => ({ userId: id, link: `usuarios/institucion/${inst.institution_id}` })),
             `${name} pidió unirse a ${inst.name} como ${ROLE_NAMES[role]}.`,
           );
         }

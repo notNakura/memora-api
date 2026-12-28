@@ -517,7 +517,7 @@ describe('join requests (screen 27, RF-64, RF-66, CU-37)', () => {
         type: 'membership_update',
         title: 'Solicitud aprobada',
         body: 'Ya estás en Sistemas de Información III · Sección 1.',
-        link: 'inicio',
+        link: `inicio/institucion/${w.institutionId}`,
       },
     ]);
     const audits = await auditRows('enrollment_approved', `${w.sectionId}-${s.id}`);
