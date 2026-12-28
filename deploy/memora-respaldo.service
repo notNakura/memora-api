@@ -1,0 +1,6 @@
+[Unit]
+Description=Copia de seguridad de la base de Memora
+
+[Service]
+Type=oneshot
+ExecStart=%h/srv/memora-api/deploy/respaldar.sh

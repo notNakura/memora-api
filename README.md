@@ -133,6 +133,36 @@ El servidor responde a la aplicación sin esperar al correo, para que ni la resp
 existe. Si el envío falla queda en el registro, por ejemplo `Email not sent (verification code, user 12): EAUTH 535`
 (usuario o contraseña del correo incorrectos), y la persona puede pedir otro código al minuto.
 
+## Publicar
+
+La API publicada corre en contenedores aparte de los de desarrollo (`deploy/compose.yml`): la API y su propia base. Solo
+escuchan en el servidor; el https lo pone [Tailscale Funnel](https://tailscale.com/kb/1223/funnel).
+
+La primera vez:
+
+1. Clona el repositorio en `~/srv/memora-api`, en la rama `main` (en `test` hasta que `main` tenga la carpeta `deploy/`). Esa rama
+   solo da los scripts: lo que se publica siempre sale de `main`.
+2. Crea `~/.config/memora` (permisos 700) con dos archivos de permisos 600, que nunca se suben al repositorio:
+   - `db.env`: `POSTGRES_USER=memora`, `POSTGRES_DB=memora` y `POSTGRES_PASSWORD=` con una clave larga y aleatoria.
+   - `api.env`: `DATABASE_URL=postgres://memora:LA_CLAVE@db:5432/memora`, `JWT_SECRET`, `PUBLIC_URL` (la
+     dirección del paso 4) y las variables del correo. Los valores van sin comillas.
+3. `deploy/publicar.sh` construye la versión de `main`, crea la base sin los datos de ejemplo y arranca todo.
+4. `tailscale funnel --bg --https=10000 http://127.0.0.1:3190` la publica. Funnel solo admite los puertos 443, 8443 y 10000.
+5. Copia `deploy/memora-respaldo.*` en `~/.config/systemd/user/` y activa la copia diaria con
+   `systemctl --user enable --now memora-respaldo.timer`.
+
+Después:
+
+- **Actualizar:** `git pull` y `deploy/publicar.sh`. Guarda una copia de la base antes, y si la versión nueva no arranca vuelve a
+  la anterior.
+- **Volver a otra versión:** `deploy/publicar.sh <commit de main>`.
+- **Copias:** quedan las 14 últimas diarias y las 14 últimas de antes de publicar en `~/backups/memora`, en el mismo servidor: no protegen si se pierde el servidor entero.
+  `deploy/restaurar.sh <archivo>` pone una en lugar de la base actual.
+- **Cambiar `api.env`** (por ejemplo, el correo): vuelve a ejecutar `deploy/publicar.sh`.
+- **Cambios en `db/schema.sql`:** la base publicada ya no se crea de nuevo, así que cada cambio necesita su propio SQL,
+  aplicado antes de publicar la versión que lo usa.
+- **Herramienta interna** (abajo): `docker exec -it memora-prod-api-1 node dist/src/platform/main.js instituciones`.
+
 ## Suspender una institución o bloquear una cuenta
 
 Es una herramienta interna del equipo de Memora contra el abuso (CU-36). Se usa en la línea de comandos del servidor, con la
