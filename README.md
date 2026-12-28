@@ -21,6 +21,9 @@ con zod y pruebas con Vitest y Supertest.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
 - Lectura completa, aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
+- Evaluaciones del profesor sobre un mazo asignado a su sección, con una pregunta de cuatro opciones por tarjeta.
+  En el borrador se edita el enunciado y se ordenan, quitan y agregan preguntas.
+  Al publicarla llega a los estudiantes de la sección al sincronizar; después se puede editar, cerrar y reabrir.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
   Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de

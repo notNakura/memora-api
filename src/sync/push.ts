@@ -128,10 +128,10 @@ async function assertOwnRow(client: PoolClient, sql: string, params: unknown[]) 
   if (!rowCount) reject(REASONS.notFound);
 }
 
-/** Rule 2: valid when started_at is before assessment.closes_at, or the student's exception new_closes_at. */
+/** Never a draft. Rule 2: valid when started_at is before assessment.closes_at, or the student's exception new_closes_at. */
 async function checkAttempt(client: PoolClient, payload: Record<string, unknown>, userId: number) {
   const { rows } = await client.query<{ allowed: boolean; suspended: boolean; on_time: boolean }>(
-    `SELECT (a.type = 'diagnostic' OR EXISTS (
+    `SELECT a.status <> 'draft' AND (a.type = 'diagnostic' OR EXISTS (
                SELECT 1 FROM enrollment e
                 WHERE e.section_id = a.section_id AND e.student_id = $2 AND e.status = 'active')) AS allowed,
             i.status = 'suspended' AS suspended,
