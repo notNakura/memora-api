@@ -205,14 +205,17 @@ async function deactivateCards(client: PoolClient, { userId, scope }: Actor, dec
   }
 }
 
-/** Its students would lose it. Archived sections do not count: nobody can remove their assignments any more. */
-async function assertNotAssigned(client: PoolClient, deckId: number) {
+/**
+ * Its students would lose it. Archived sections do not count: nobody can remove their assignments any more (restoring
+ * the section shares its decks again, see assignments.ts).
+ */
+async function assertNotAssigned(client: PoolClient, deckId: number, action: 'quedar privado' | 'eliminarse') {
   const { rowCount } = await client.query(
     'SELECT 1 FROM deck_assignment JOIN section s USING (section_id) WHERE deck_id = $1 AND NOT s.is_archived LIMIT 1',
     [deckId],
   );
   if (rowCount) {
-    const message = 'Este mazo está asignado a una sección: no puede quedar privado hasta que el profesor quite la asignación.';
+    const message = `Este mazo está asignado a una sección: no puede ${action} hasta que el profesor quite la asignación.`;
     throw new ApiError(409, 'DECK_ASSIGNED', message);
   }
 }
@@ -342,7 +345,7 @@ export function createDecksService(pool: Pool) {
       withTransaction(pool, async (client) => {
         const deck = await lockOwnDeck(client, actor, deckId);
         await assertUnits(client, deck.subjectId, patch.cards);
-        if (patch.visibility === 'private') await assertNotAssigned(client, deckId);
+        if (patch.visibility === 'private') await assertNotAssigned(client, deckId, 'quedar privado');
         const visibility = patch.visibility ?? deck.visibility;
         await client.query(
           `UPDATE deck SET name = $2, description = $3, visibility = $4, updated_at = LOCALTIMESTAMP WHERE deck_id = $1`,
@@ -365,6 +368,7 @@ export function createDecksService(pool: Pool) {
     remove: (actor: Actor, deckId: number): Promise<void> =>
       withTransaction(pool, async (client) => {
         const deck = await lockOwnDeck(client, actor, deckId);
+        await assertNotAssigned(client, deckId, 'eliminarse');
         await client.query('UPDATE deck SET is_deleted = TRUE, updated_at = LOCALTIMESTAMP WHERE deck_id = $1', [deckId]);
         await audit(client, {
           userId: actor.userId,
