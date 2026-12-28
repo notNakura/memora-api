@@ -5,11 +5,14 @@ import { withTransaction } from '../db.js';
 import { completeDeckOptions, isAnswerable } from '../decks/options.js';
 import { ApiError } from '../http/errors.js';
 import { type Actor, teacherSection } from '../teacher/teacher.service.js';
-import { type Assessment, loadAssessment, lockAssignedDeck } from './access.js';
-import type { NewAssessment } from './validation.js';
+import { type Assessment, loadAssessment, lockAssessment, lockAssignedDeck } from './access.js';
+import { type AssessmentPatch, CLOSES_BEFORE_OPENING, closesAfterOpening, type NewAssessment } from './validation.js';
 
 export const invalid = (field: string, message: string) =>
   new ApiError(400, 'VALIDATION', 'Revisa los datos marcados.', { [field]: message });
+export const notDraft = () => new ApiError(409, 'ASSESSMENT_NOT_DRAFT', 'Esta evaluación ya se publicó. Actualiza la lista.');
+export const deckNotAssigned = () =>
+  new ApiError(409, 'DECK_NOT_ASSIGNED', 'El mazo de esta evaluación ya no está asignado a la sección.');
 
 /** API field -> column. */
 const COLUMNS = {
@@ -23,11 +26,11 @@ const COLUMNS = {
   createsPlan: 'creates_plan',
   allowsRetake: 'allows_retake',
   showGrade: 'show_grade',
-} as const satisfies Partial<Record<keyof NewAssessment, string>>;
+} as const satisfies Record<keyof AssessmentPatch, string>;
 type Field = keyof typeof COLUMNS;
 
 /** Columns and values of the fields that were sent. */
-function columnsOf(input: Partial<NewAssessment>) {
+function columnsOf(input: AssessmentPatch) {
   const sent = (Object.keys(COLUMNS) as Field[]).filter((f) => input[f] !== undefined);
   return {
     columns: sent.map((f) => COLUMNS[f]),
@@ -108,6 +111,27 @@ export function createAssessmentsService(pool: Pool) {
           assessment: await loadAssessment(client, actor, assessmentId),
           adjusted: cards.length < questionCount ? { requested: questionCount, created: cards.length } : null,
         };
+      }),
+
+    update: (actor: Actor, assessmentId: number, patch: AssessmentPatch): Promise<Assessment> =>
+      withTransaction(pool, async (client) => {
+        const before = await lockAssessment(client, actor, assessmentId);
+        if (before.status !== 'draft') throw notDraft();
+        if (!closesAfterOpening({ ...before, ...patch })) throw invalid('closesAt', CLOSES_BEFORE_OPENING);
+        const { columns, values } = columnsOf(patch);
+        await client.query(
+          `UPDATE assessment SET ${columns.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE assessment_id = $1`,
+          [assessmentId, ...values],
+        );
+        return loadAssessment(client, actor, assessmentId);
+      }),
+
+    /** Only a draft: a published one belongs to the students' history. */
+    remove: (actor: Actor, assessmentId: number): Promise<void> =>
+      withTransaction(pool, async (client) => {
+        const { status } = await lockAssessment(client, actor, assessmentId);
+        if (status !== 'draft') throw notDraft();
+        await client.query('DELETE FROM assessment WHERE assessment_id = $1', [assessmentId]);
       }),
   };
 }
