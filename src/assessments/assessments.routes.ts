@@ -1,4 +1,4 @@
-// Assessment routes of the teacher (screens 28, 30 and 31, CU-12, CU-25). The active institution travels in the path and the
+// Assessment routes of the teacher (screens 28, 30, 31 and 32, CU-12, CU-24, CU-25). The active institution travels in the path and the
 // service checks "teacher of this section".
 import { type Request, Router } from 'express';
 import type { Pool } from 'pg';
@@ -9,6 +9,7 @@ import { parseBody } from '../auth/validation.js';
 import { createScoping } from '../scoping/index.js';
 import { createAssessmentsService } from './assessments.service.js';
 import { createExceptionsService } from './exceptions.service.js';
+import { createGradesService } from './grades.service.js';
 import { createLifecycleService } from './lifecycle.service.js';
 import { createQuestionsService } from './questions.service.js';
 import {
@@ -40,6 +41,7 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
   const lifecycle = createLifecycleService(pool);
   const questions = createQuestionsService(pool);
   const exceptions = createExceptionsService(pool);
+  const grades = createGradesService(pool);
   router.use(
     PATH,
     requireAuth(auth),
@@ -91,6 +93,16 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
     const { assessmentId, studentId } = parseBody(studentParams, req.params);
     const input = parseBody(exceptionSchema, req.body);
     res.json({ exception: await exceptions.grant(actorOf(req), assessmentId, studentId, input) });
+  });
+
+  router.get(`${ONE}/grades`, async (req, res) => {
+    res.json(await grades.grades(actorOf(req), idOf(req)));
+  });
+
+  router.get(`${ONE}/grades.csv`, async (req, res) => {
+    const assessmentId = idOf(req);
+    const csv = await grades.csv(actorOf(req), assessmentId);
+    res.attachment(`notas-evaluacion-${assessmentId}.csv`).type('text/csv').send(csv);
   });
 
   router.get(`${ONE}/available-cards`, async (req, res) => {
