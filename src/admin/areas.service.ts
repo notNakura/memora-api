@@ -76,6 +76,16 @@ async function findArea(db: Pool | PoolClient, institutionId: number, areaId: nu
   return rows[0];
 }
 
+/** «Ingeniería» and «INGENIERÍA» are the same area for whoever chooses it. Two at once wait for each other. */
+async function checkAreaName(client: PoolClient, institutionId: number, name: string, exceptId: number | null = null) {
+  await client.query(`SELECT 1 FROM institution WHERE institution_id = $1 FOR NO KEY UPDATE`, [institutionId]);
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM area WHERE institution_id = $1 AND lower(name) = lower($2) AND area_id IS DISTINCT FROM $3 LIMIT 1`,
+    [institutionId, name, exceptId],
+  );
+  if (rowCount) throw areaNameTaken();
+}
+
 export function createAreasService(pool: Pool) {
   return {
     /** Screen 34: the code with its join mode, the areas with their admins and the admins of the institution. */
@@ -133,6 +143,7 @@ export function createAreasService(pool: Pool) {
 
     async createArea({ userId, scope }: Actor, name: string) {
       return withTransaction(pool, async (client) => {
+        await checkAreaName(client, scope.institutionId, name);
         try {
           const { rows } = await client.query<{ area_id: number }>(
             `INSERT INTO area (institution_id, name) VALUES ($1, $2) RETURNING area_id`,
@@ -158,6 +169,7 @@ export function createAreasService(pool: Pool) {
     async renameArea({ userId, scope }: Actor, areaId: number, name: string) {
       return withTransaction(pool, async (client) => {
         const current = await findArea(client, scope.institutionId, areaId, true);
+        await checkAreaName(client, scope.institutionId, name, areaId);
         try {
           await client.query(`UPDATE area SET name = $2 WHERE area_id = $1`, [areaId, name]);
         } catch (err) {

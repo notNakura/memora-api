@@ -210,6 +210,17 @@ describe('Áreas y administradores (screen 34)', () => {
     expect(await auditRows(inst.institutionId, 'area_created')).toHaveLength(1);
   });
 
+  it('the same name with other capital letters is also taken, but an area can change its own', async () => {
+    const inst = await insertInstitution();
+    const areas = `${base(inst.institutionId)}/areas`;
+    expect((await as(inst.admin).post(areas, { name: 'ODONTOLOGÍA' })).body.error?.code).toBe('AREA_NAME_TAKEN');
+    const both = await Promise.all(['Medicina', 'MEDICINA'].map((name) => as(inst.admin).post(areas, { name })));
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+    const medicina = both.find((r) => r.status === 201)!.body.area.areaId;
+    expect((await as(inst.admin).patch(`${areas}/${medicina}`, { name: 'odontología' })).status).toBe(409);
+    expect((await as(inst.admin).patch(`${areas}/${inst.areaId}`, { name: 'ODONTOLOGÍA' })).status).toBe(200);
+  });
+
   it('renames and deletes an area (audited); an area with subjects is kept (409 AREA_HAS_SUBJECTS)', async () => {
     const inst = await insertInstitution();
     const renamed = await as(inst.admin).patch(`${base(inst.institutionId)}/areas/${inst.areaId}`, { name: 'Odontología II' });
