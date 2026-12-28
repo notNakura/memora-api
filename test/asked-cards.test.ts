@@ -93,6 +93,34 @@ describe('a card asked in an assessment that opened', () => {
   });
 });
 
+describe('the moderation', () => {
+  it('never shows nor touches the copy of a question: its reports are about the card that is still in use', async () => {
+    const exam = await publish();
+    await rewrite(exam, 1);
+    const { cardId } = exam.questions[0];
+    const copyId = (await detail(exam.assessmentId)).questions[0].cardId;
+    const payload = { card_id: copyId, reporter_id: 3, reason: 'inappropriate', reported_at: inHours(-1) };
+    const report = { table: 'error_report', op: 'insert', recordId: '-1', payload };
+    const [first] = await phone.push(t.luis, [report]);
+    expect(first.status).toBe('applied');
+    expect((await phone.push(t.luis, [report]))[0]).toEqual({ ...first, status: 'duplicate' });
+    expect(await t.query('SELECT card_id FROM error_report WHERE card_id IN ($1, $2)', [cardId, copyId])).toEqual([{ card_id: cardId }]);
+
+    // Even with a report of its own, as one made before this rule.
+    await t.query(`INSERT INTO error_report (card_id, reporter_id, reason) VALUES ($1, 4, 'inappropriate')`, [copyId]);
+    const admin = await t.tokenOf(1);
+    const moderation = '/admin/institutions/1/moderation';
+    const { body } = await t.send('get', moderation, admin);
+    expect(body.cards.filter((c: Row) => c.deckId === exam.deckId).map((c: Row) => [c.cardId, c.front])).toEqual([[cardId, 'Corregida']]);
+    for (const action of ['restore', 'hide']) {
+      const res = await t.send('post', `${moderation}/cards/${copyId}/${action}`, admin);
+      expect([res.status, res.body.error.code]).toEqual([404, 'CARD_NOT_FOUND']);
+    }
+    expect(await t.query('SELECT is_active FROM card WHERE card_id = $1', [copyId])).toEqual([{ is_active: false }]);
+    expect((await t.send('post', `${moderation}/cards/${cardId}/hide`, admin)).status).toBe(200);
+  });
+});
+
 describe('a card asked in an assessment that has not opened', () => {
   it('changes in the question too, and keeps its four options without telling why', async () => {
     const exam = await publish({ opensAt: inHours(5) });

@@ -55,6 +55,8 @@ const COLUMNS = {
 type Field = keyof typeof COLUMNS;
 /** What decides the result of an attempt: it is the same for everyone. */
 const RESULT_FIELDS: Field[] = ['minMastery', 'updatesCards', 'createsPlan', 'allowsRetake', 'showGrade'];
+/** The rules an attempt made without connection is graded with: they stay as the student saw them when it opened. */
+const FIXED_ON_OPENING: Field[] = RESULT_FIELDS.filter((f) => f !== 'showGrade');
 
 /** Columns and values of the fields that were sent. */
 function columnsOf(input: AssessmentPatch) {
@@ -176,6 +178,11 @@ export function createAssessmentsService(pool: Pool) {
         if (before.hasAttempts && changed.some((f) => RESULT_FIELDS.includes(f))) throw hasAttempts();
         if (before.phase === 'open' && changed.includes('opensAt')) {
           throw opened('Esta evaluación ya abrió: su fecha de apertura no se puede cambiar.');
+        }
+        if (before.phase === 'open' && changed.some((f) => FIXED_ON_OPENING.includes(f))) {
+          throw opened(
+            'Esta evaluación ya abrió: no se pueden cambiar el dominio mínimo, el plan de refuerzo, el segundo intento ni si actualiza las tarjetas.',
+          );
         }
         if (before.status === 'published') assertPublishedDates(changed, patch);
         if (!closesAfterOpening({ ...before, ...patch })) throw invalid('closesAt', CLOSES_BEFORE_OPENING);

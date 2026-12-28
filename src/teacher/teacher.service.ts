@@ -553,15 +553,17 @@ export function createTeacherService(pool: Pool) {
 
     /**
      * Screen 27 (RF-64, RF-66, CU-37 step 8): approves or rejects pending requests, one or in bulk, all or none.
-     * Each person gets a membership_update notice and each decision an audit row.
+     * Each person gets a membership_update notice and each decision an audit row. enrolled_at was the date of the
+     * request; approving makes it the date the person got in, and the audit row keeps the other one.
      */
     async decide(actor: Actor, sectionId: number, decision: 'approve' | 'reject', studentIds: number[]) {
       const ids = [...new Set(studentIds)];
       try {
         return await withTransaction(pool, async (client) => {
           const s = await teacherSection(client, actor.institutionId, actor.userId, sectionId, true);
-          const { rows } = await client.query<{ student_id: number }>(
-            `SELECT student_id FROM enrollment WHERE section_id = $1 AND student_id = ANY($2::int[]) AND status = 'pending'
+          const { rows } = await client.query<{ student_id: number; requested_at: string }>(
+            `SELECT student_id, to_char(enrolled_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS requested_at
+               FROM enrollment WHERE section_id = $1 AND student_id = ANY($2::int[]) AND status = 'pending'
              FOR UPDATE`,
             [sectionId, ids],
           );
@@ -570,8 +572,10 @@ export function createTeacherService(pool: Pool) {
           const place = `${s.subject_name} · ${s.section_name}`;
           for (const studentId of ids) {
             await client.query(
-              `UPDATE enrollment SET status = $3, reviewed_by = $4 WHERE section_id = $1 AND student_id = $2`,
-              [sectionId, studentId, status, actor.userId],
+              `UPDATE enrollment SET status = $3, reviewed_by = $4,
+                      enrolled_at = CASE WHEN $5::boolean THEN LOCALTIMESTAMP ELSE enrolled_at END
+                WHERE section_id = $1 AND student_id = $2`,
+              [sectionId, studentId, status, actor.userId, decision === 'approve'],
             );
             if (decision === 'approve') {
               await upsertMembership(client, studentId, actor.institutionId, 'student', 'active');
@@ -585,7 +589,7 @@ export function createTeacherService(pool: Pool) {
               action: decision === 'approve' ? 'enrollment_approved' : 'enrollment_rejected',
               tableName: 'enrollment',
               recordId: `${sectionId}-${studentId}`,
-              oldValue: { status: 'pending' },
+              oldValue: { status: 'pending', requestedAt: rows.find((r) => r.student_id === studentId)!.requested_at },
               newValue: { status },
             });
           }

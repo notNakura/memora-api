@@ -3,6 +3,7 @@
 // each change has its own savepoint so a rejected change never undoes the others.
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
+import { reviewedCard } from '../decks/asked-cards.js';
 import { STUDIABLE_CARDS, VISIBLE_DECKS } from '../decks/visibility.js';
 import { addAnswer, addAttempt, isRetake, settleAttempts, updateAttempt } from './attempts.js';
 import { type PushedCards, recomputeCardStates, storeStateWithoutHistory } from './card-state.js';
@@ -40,6 +41,9 @@ const DOWNLOAD_TABLES = new Set([
   'reinforcement_plan', 'plan_card', 'badge', 'user_badge', 'notification',
 ]);
 const ONLINE_ONLY_TABLES = new Set(['deck', 'card', 'card_option']);
+
+/** Every column of the phone is a scalar. An object is not even safe to read as text: its own toString may not be callable. */
+const isScalar = (value: unknown) => typeof value !== 'object' || value === null;
 
 /** Columns the phone may write per table (anything else in the payload is ignored). */
 const COLUMNS: Record<string, string[]> = {
@@ -119,12 +123,18 @@ async function assertCardVisible(client: PoolClient, userId: number, cardId: unk
   if (!rowCount) reject(REASONS.deckNotVisible);
 }
 
+/** A question may show a copy of a card its author corrected later: the report is about the card people go on using. */
+async function reportedCard(client: PoolClient, cardId: unknown) {
+  const { rows } = await client.query<{ id: number }>(`SELECT ${reviewedCard('c')} AS id FROM card c WHERE c.card_id = $1`, [cardId]);
+  return rows[0]?.id ?? cardId;
+}
+
 /**
  * Cards of the batch whose progress is accepted. Read once, before the first change: a subscription removed later in
  * the same batch still counts, and the changes of the batch cannot vouch for each other.
  */
 async function studiableCards(client: PoolClient, userId: number, changes: Change[]) {
-  const cardIds = changes.map((c) => Number(c.payload.card_id)).filter((id) => Number.isInteger(id) && id > 0 && id <= 2_147_483_647);
+  const cardIds = changes.map((c) => c.payload.card_id).filter(isScalar).map(Number).filter((id) => Number.isInteger(id) && id > 0 && id <= 2_147_483_647);
   if (!cardIds.length) return new Set<number>();
   const { rows } = await client.query<{ card_id: number }>(STUDIABLE_CARDS, [userId, [...new Set(cardIds)]]);
   return new Set(rows.map((r) => r.card_id));
@@ -147,6 +157,7 @@ async function applyChange(
   if (DOWNLOAD_TABLES.has(table)) reject(REASONS.downloadOnly);
   if (ONLINE_ONLY_TABLES.has(table)) reject(REASONS.onlineOnly);
   if (!(UPLOAD_TABLES as readonly string[]).includes(table)) reject(REASONS.unknownTable);
+  if (!Object.values(payload).every(isScalar)) reject(REASONS.invalid);
 
   /** After the insert, so what the server already has is still a duplicate; the savepoint undoes a rejected one. */
   const assertStudiable = () => {
@@ -236,6 +247,7 @@ async function applyChange(
     case 'error_report': {
       if (op !== 'insert') reject(REASONS.notAllowed);
       own(payload, 'reporter_id', userId);
+      payload.card_id = await reportedCard(client, payload.card_id);
       // No UUID here: the server assigns report_id, so a resent report is recognised by its content.
       const same = await client.query<{ report_id: number }>(
         `SELECT report_id FROM error_report WHERE card_id = $1 AND reporter_id = $2 AND reason = $3
@@ -275,6 +287,7 @@ const DATA_ERRORS: Record<string, string> = {
   '23505': REASONS.attemptTaken, // unique (only attempt_number can collide after ON CONFLICT DO NOTHING)
   '23514': REASONS.invalid, // check
   '23502': REASONS.invalid, // not null
+  '22001': REASONS.invalid, // text longer than its column
   '22021': REASONS.invalid, // null character in a text
   '22P02': REASONS.invalid, // invalid text representation (bad UUID, number)
   '22007': REASONS.invalid, // invalid datetime

@@ -3,6 +3,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
+import { isAskedCopy } from '../decks/asked-cards.js';
 import { ApiError } from '../http/errors.js';
 import type { InstitutionScope } from '../scoping/index.js';
 import { PERSON_NAME } from './shared.js';
@@ -86,10 +87,12 @@ export function createModerationService(pool: Pool) {
     return rows[0];
   }
 
+  /** Not the copy a question keeps of a corrected card: restoring it would put the old version back in the deck. */
   async function lockCard(client: PoolClient, institutionId: number, cardId: number) {
     const { rows } = await client.query<{ card_id: number; is_active: boolean }>(
       `SELECT c.card_id, c.is_active FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
         WHERE c.card_id = $1 AND ar.institution_id = $2 AND NOT d.is_deleted AND d.visibility <> 'private'
+          AND NOT ${isAskedCopy('c')}
         FOR UPDATE OF c`,
       [cardId, institutionId],
     );
@@ -180,7 +183,7 @@ export function createModerationService(pool: Pool) {
                 (SELECT count(*)::int FROM error_report r
                   WHERE r.card_id = c.card_id AND r.status = 'open' AND r.reason = 'inappropriate') AS reports
            FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
-          WHERE ar.institution_id = $1 AND NOT d.is_deleted AND d.visibility <> 'private'
+          WHERE ar.institution_id = $1 AND NOT d.is_deleted AND d.visibility <> 'private' AND NOT ${isAskedCopy('c')}
             AND EXISTS (SELECT 1 FROM error_report r WHERE r.card_id = c.card_id AND r.reason = 'inappropriate'
                           AND (r.status = 'open' OR NOT c.is_active))
           ORDER BY NOT c.is_active, reports DESC, c.card_id`,

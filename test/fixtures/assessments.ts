@@ -61,6 +61,6 @@ export async function setupAssessments() {
 
   return {
     ...{ ctx, maria, luis, carla, ricardo, colleague: colleague.accessToken, outsider: outsider.accessToken },
-    ...{ send, query, pull, createDeck, createDraft, close: () => ctx.close() },
+    ...{ tokenOf, send, query, pull, createDeck, createDraft, close: () => ctx.close() },
   };
 }
