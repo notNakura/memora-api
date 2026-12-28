@@ -2,6 +2,7 @@
 // whether it is right, the mastery and the grade are always computed here, once, when the attempt is finished.
 import type { PoolClient } from 'pg';
 import { reviewedCard } from '../decks/asked-cards.js';
+import { STUDIABLE_CARDS } from '../decks/visibility.js';
 import { PHONE_DATE, REASONS, reject } from './rejections.js';
 
 type Payload = Record<string, unknown>;
@@ -14,16 +15,23 @@ const assertDate = (value: unknown) => {
   if (!PHONE_DATE.test(String(value))) reject(REASONS.invalid);
 };
 
+/** A diagnostic has no section: it is for whoever may study its cards, with the same rule as their reviews. */
+async function assertStudiable(client: PoolClient, assessmentId: unknown, userId: number) {
+  const { rows } = await client.query<{ card_id: number }>('SELECT card_id FROM question WHERE assessment_id = $1', [assessmentId]);
+  const { rowCount } = await client.query(STUDIABLE_CARDS, [userId, rows.map((r) => r.card_id)]);
+  if (!rowCount) reject(REASONS.deckNotVisible);
+}
+
 /**
  * Never a draft. Valid when it started after the opening and before the closing date, or the one granted to this student
  * if it is later, however late it arrives (rule 2 of docs/07_sincronizacion.md).
  */
 async function assertAllowed(client: PoolClient, payload: Payload, userId: number) {
-  const { rows } = await client.query<Record<'allowed' | 'suspended' | 'early' | 'late' | 'retake', boolean>>(
+  const { rows } = await client.query<Record<'allowed' | 'diagnostic' | 'suspended' | 'early' | 'late' | 'retake', boolean>>(
     `SELECT a.status <> 'draft' AND (a.type = 'diagnostic' OR EXISTS (
                SELECT 1 FROM enrollment e
                 WHERE e.section_id = a.section_id AND e.student_id = $2 AND e.status = 'active')) AS allowed,
-            i.status = 'suspended' AS suspended,
+            a.type = 'diagnostic' AS diagnostic, i.status = 'suspended' AS suspended,
             COALESCE($3::timestamp < a.opens_at - ${CLOCK_TOLERANCE}, FALSE) AS early,
             a.closes_at IS NOT NULL AND $3::timestamp >= GREATEST(a.closes_at, x.new_closes_at) AS late,
             a.allows_retake AND EXISTS (
@@ -43,6 +51,7 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
   );
   const row = rows[0];
   if (!row?.allowed) return reject(REASONS.noAccess);
+  if (row.diagnostic) await assertStudiable(client, payload.assessment_id, userId);
   if (row.suspended) reject(REASONS.suspended);
   if (row.early) reject(REASONS.early);
   if (row.late) reject(REASONS.late);

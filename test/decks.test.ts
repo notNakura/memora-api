@@ -174,7 +174,6 @@ describe('PATCH and DELETE /institutions/:institutionId/decks/:deckId', () => {
     const before = await progress();
     const { rows } = await ctx.pool.query('SELECT version, updated_at FROM card WHERE card_id IN (1, 2) ORDER BY card_id');
     const card = { type: 'basic', unitId: 2, front: '¿Qué indica 1:N?', back: 'Uno a muchos' };
-    // Seed options of card 2: 5 is the correct one; 6, 7 and 8 are wrong, and Luis chose 6 in an evaluation.
     const options = [
       { text: 'Que la relación es recursiva', isCorrect: false },
       { text: 'Uno a muchos', isCorrect: true },
@@ -195,12 +194,20 @@ describe('PATCH and DELETE /institutions/:institutionId/decks/:deckId', () => {
     expect(res.body.deck).toMatchObject({ name: 'Modelo Entidad-Relación', description: null, visibility: 'section' });
     expect(res.body.deck.cards[0].version).toBe(rows[0].version);
     expect(res.body.deck.cards[1]).toMatchObject({ ...card, version: rows[1].version + 1 });
-    expect(res.body.deck.cards[1].options).toEqual([
-      { optionId: 5, text: 'Uno a muchos', isCorrect: true },
-      { optionId: 6, text: 'Que ambas entidades son opcionales', isCorrect: false },
-      { optionId: 7, text: 'Que la relación es recursiva', isCorrect: false },
-      { optionId: 8, text: 'Otra incorrecta', isCorrect: false },
-    ]);
+    // Card 2 was asked in an assessment, which keeps its options 5 to 8 (test/asked-cards.test.ts): these are new.
+    expect(res.body.deck.cards[1].options.map(({ text, isCorrect }: Row) => ({ text, isCorrect }))).toEqual(
+      expect.arrayContaining(options),
+    );
+    const chosen = await ctx.pool.query('SELECT text FROM card_option WHERE option_id BETWEEN 5 AND 8 ORDER BY option_id');
+    expect(chosen.rows.map((o) => o.text)).toContain('Que hay una sola tabla');
+    // Edited again, with nobody asked about this version: the ids stay, and a correct option stays correct.
+    const ids = res.body.deck.cards[1].options.map((o: Row) => o.optionId);
+    const again = await send('patch', pathOf(1), maria, {
+      cards: [{ cardId: 2, ...card, options: [{ text: 'Uno a varios', isCorrect: true }, ...options.filter((o) => !o.isCorrect)] }],
+    });
+    const edited = again.body.deck.cards[1].options;
+    expect(edited.map((o: Row) => o.optionId)).toEqual(ids);
+    expect(edited.find((o: Row) => o.isCorrect)).toEqual({ ...res.body.deck.cards[1].options.find((o: Row) => o.isCorrect), text: 'Uno a varios' });
     const after = await ctx.pool.query('SELECT updated_at FROM card WHERE card_id IN (1, 2) ORDER BY card_id');
     expect(after.rows[0].updated_at).toEqual(rows[0].updated_at);
     expect(after.rows[1].updated_at > rows[1].updated_at).toBe(true);
@@ -208,8 +215,7 @@ describe('PATCH and DELETE /institutions/:institutionId/decks/:deckId', () => {
 
     const steps = { ...card, type: 'ordering', back: 'Uno|Muchos', options: [] };
     const without = await send('patch', pathOf(1), maria, { cards: [{ cardId: 2, ...steps }] });
-    expect(without.status).toBe(400);
-    expect(without.body.error.fields['cards.0.options']).toContain('Tarjeta 1: ya se usó en una evaluación');
+    expect(without.body.deck.cards[1]).toMatchObject({ type: 'ordering', options: [] });
   });
 
   it('adds and deletes cards in one save; deleting is logical and audited', async () => {

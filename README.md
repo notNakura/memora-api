@@ -19,6 +19,7 @@ con zod y pruebas con Vitest y Supertest.
 - Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
+  Corregir una tarjeta que ya se preguntó en una evaluación no cambia esa pregunta ni sus notas.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
 - Lectura completa, aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
 - Evaluaciones del profesor sobre un mazo asignado a su sección, con una pregunta de cuatro opciones por tarjeta.
