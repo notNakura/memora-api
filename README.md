@@ -20,7 +20,7 @@ con zod y pruebas con Vitest y Supertest.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
-- Aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
+- Lectura completa, aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
 - Evaluaciones del profesor sobre un mazo asignado a su sección, con una pregunta de cuatro opciones por tarjeta.
   En el borrador se edita el enunciado y se ordenan, quitan y agregan preguntas.
   Al publicarla llega a los estudiantes de la sección al sincronizar; después se puede editar, cerrar y reabrir.
