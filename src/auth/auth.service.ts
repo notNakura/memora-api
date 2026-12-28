@@ -23,7 +23,7 @@ export type PublicMembership = {
   role: MembershipRow['role'];
   status: MembershipRow['status'];
   areaId: number | null;
-  /** Active enrollments of this user in sections of that institution. */
+  /** Sections of that institution: the ones they teach for the teacher role, the ones they study in for the others. */
   sectionCount: number;
 };
 

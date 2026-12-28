@@ -183,13 +183,7 @@ describe('progress made offline before losing the deck', () => {
     const [left, removed, expelled] = [await newStudent(), await newStudent(), await newStudent()];
     await leave(left);
     await member(expelled, 'remove');
-    // No route removes someone from a section yet: whichever does must log the previous status, like this.
-    await q(`UPDATE enrollment SET status = 'removed', ended_at = LOCALTIMESTAMP WHERE student_id = $1`, [removed.id]);
-    await q(
-      `INSERT INTO audit_log (user_id, institution_id, action, table_name, record_id, old_value, new_value)
-       VALUES (2, 1, 'enrollment_removed', 'enrollment', $1, '{"status":"active"}', '{"status":"removed"}')`,
-      [`1-${removed.id}`],
-    );
+    await ok(send('delete', `/institutions/1/teacher/sections/1/students/${removed.id}`, maria));
     const deck = await newDeck(2, 'section');
     for (const person of [left, removed, expelled]) await expectAccepted(person, deck);
   });

@@ -1,5 +1,5 @@
 // Lista de inscritos from Invitar a la sección (docs/06_importacion_csv.md section 2, RF-48): parsing and
-// per-row validation. The teacher only loads students; database checks live in teacher.service.ts.
+// per-row validation. The teacher only loads students, whatever the rol column says; database checks live in teacher.service.ts.
 import { z } from 'zod';
 import { normalizeNationalId } from '../auth/validation.js';
 import { ApiError } from '../http/errors.js';
@@ -20,7 +20,6 @@ export type RosterRow = {
 };
 
 const REQUIRED = ['cedula', 'nombres', 'apellidos', 'correo'] as const;
-const STUDENT_ROLES = new Set(['', 'estudiante', 'student']);
 
 const csvError = (message: string) => new ApiError(400, 'VALIDATION', 'Revisa el archivo.', { csv: message });
 
@@ -120,7 +119,6 @@ export function parseRoster(text: string, sectionCode: string): RosterRow[] {
     if (firstNames.length > 60 || lastNames.length > 60) return fail('Los nombres y apellidos no pueden pasar de 60 caracteres.');
     if (!rawEmail) return fail('Falta el correo.');
     if (!emailSchema.safeParse(rawEmail).success) return fail('El correo no es válido.');
-    if (!STUDENT_ROLES.has(headerKey(col(record, 'rol')))) return fail('Desde Invitar a la sección solo se cargan estudiantes.');
     const rowCode = col(record, 'seccion');
     if (rowCode && normalizeCode(rowCode) !== code) return fail('El código de sección no corresponde a esta sección.');
     if (seenIds.has(nationalId) || seenEmails.has(email)) return fail('Fila repetida en el archivo.');

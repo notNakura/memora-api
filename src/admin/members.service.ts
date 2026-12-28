@@ -89,6 +89,9 @@ const toMember = (r: MemberRow): MemberEntry => ({
 
 const MAX_MEMBERS = 200;
 
+/** What was typed, when it is a cédula or part of one, only with its letter and digits: «V-12.333.444» -> «V12333444». */
+const typedNationalId = (q: string) => /^[VE]?\d+$/i.exec(q.replace(/[\s.-]/g, ''))?.[0] ?? null;
+
 export function createMembersService(pool: Pool, resets: PasswordResetService) {
   async function lockMembership(client: import('pg').PoolClient, institutionId: number, membershipId: number) {
     const { rows } = await client.query<MemberRow>(
@@ -110,12 +113,13 @@ export function createMembersService(pool: Pool, resets: PasswordResetService) {
         `SELECT ${MEMBER_COLUMNS}
            FROM membership m JOIN app_user u ON u.user_id = m.user_id LEFT JOIN area a ON a.area_id = m.area_id
           WHERE m.institution_id = $1
-            AND ($2::text IS NULL OR ${PERSON_NAME} ILIKE $2 OR u.email ILIKE $2 OR u.national_id ILIKE $2)
+            AND ($2::text IS NULL OR ${PERSON_NAME} ILIKE $2 OR u.email ILIKE $2 OR u.national_id ILIKE $2
+                 OR replace(u.national_id, '-', '') ILIKE '%' || $5 || '%')
             AND ($3::text IS NULL OR m.role = $3)
             AND ($4::text IS NULL OR m.status = $4)
           ORDER BY name, m.membership_id
           LIMIT ${MAX_MEMBERS}`,
-        [institutionId, q, filters.role ?? null, filters.status ?? null],
+        [institutionId, q, filters.role ?? null, filters.status ?? null, typedNationalId(filters.q ?? '')],
       );
       return rows.map(toMember);
     },

@@ -18,6 +18,7 @@ export type ReportedDeck = {
   visibility: 'section' | 'institution';
   authorName: string;
   cardCount: number;
+  /** Who added it or has it assigned in a section, each person once. */
   studentCount: number;
   /** Open "contenido inapropiado" reports on its cards. */
   reportCount: number;
@@ -185,7 +186,10 @@ export function createModerationService(pool: Pool) {
       }>(
         `SELECT d.deck_id, d.name, d.visibility, ${PERSON_NAME} AS author_name,
                 (SELECT count(*)::int FROM card c WHERE c.deck_id = d.deck_id AND c.is_active) AS cards,
-                (SELECT count(*)::int FROM deck_subscription s WHERE s.deck_id = d.deck_id) AS students,
+                (SELECT count(*)::int FROM (
+                   SELECT s.student_id FROM deck_subscription s WHERE s.deck_id = d.deck_id
+                   UNION SELECT e.student_id FROM deck_assignment da JOIN enrollment e ON e.section_id = da.section_id
+                          WHERE da.deck_id = d.deck_id AND e.status = 'active') st) AS students,
                 (SELECT count(*)::int FROM error_report r JOIN card c ON c.card_id = r.card_id
                   WHERE c.deck_id = d.deck_id AND r.status = 'open' AND r.reason = 'inappropriate') AS reports,
                 d.is_hidden
@@ -277,7 +281,7 @@ export function createModerationService(pool: Pool) {
         old_value: string | null;
         new_value: string | null;
       }>(
-        `SELECT l.audit_id, to_char(l.occurred_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS occurred_at, l.user_id,
+        `SELECT l.audit_id, to_char(l.occurred_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at, l.user_id,
                 ${PERSON_NAME} AS actor_name, l.action, l.table_name, l.record_id, l.old_value, l.new_value
            FROM audit_log l JOIN app_user u ON u.user_id = l.user_id
           WHERE l.institution_id = $1 AND l.action <> 'card_kept' -- made by the server, also in private decks

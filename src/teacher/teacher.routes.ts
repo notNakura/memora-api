@@ -158,6 +158,12 @@ export function teacherRouter({
     res.json(await service.student(actorOf(req), sectionId, studentId));
   });
 
+  router.delete(at('/sections/:sectionId/students/:studentId'), async (req, res) => {
+    const { sectionId, studentId } = parseBody(studentParams, req.params);
+    await service.removeStudent(actorOf(req), sectionId, studentId);
+    res.status(204).end();
+  });
+
   router.post(at('/sections/:sectionId/students/:studentId/unlocks'), async (req, res) => {
     const { sectionId, studentId } = parseBody(studentParams, req.params);
     const { unitId, reason } = parseBody(unlockBody, req.body);

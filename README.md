@@ -19,7 +19,10 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
 - Cuántos estudiantes activos hay por sexo y por grupo de edad (`GET /admin/institutions/:id/student-stats`), solo para el
   administrador de la institución. Un grupo con menos de 5 personas llega sin su cantidad (`null`), y también el siguiente más
   pequeño con los que empaten con él, para que no se pueda deducir restando. La edad se calcula con el día de Venezuela.
-- Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor.
+- Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor. Cerrar un lapso archiva sus secciones, y sus
+  códigos dejan de servir; al reabrirlo siguen archivadas hasta que el administrador las restaure.
+- Retiro de un estudiante por el profesor de la sección (`DELETE /institutions/:id/teacher/sections/:id/students/:id`). Su historial
+  se conserva y recibe un aviso; su teléfono deja de recibir la sección. Si usa el código otra vez, espera la aprobación.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
   Corregir una tarjeta que ya se preguntó en una evaluación no cambia esa pregunta ni sus notas.
