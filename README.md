@@ -144,8 +144,8 @@ La primera vez:
    solo da los scripts: lo que se publica siempre sale de `main`.
 2. Crea `~/.config/memora` (permisos 700) con dos archivos de permisos 600, que nunca se suben al repositorio:
    - `db.env`: `POSTGRES_USER=memora`, `POSTGRES_DB=memora` y `POSTGRES_PASSWORD=` con una clave larga y aleatoria.
-   - `api.env`: `DATABASE_URL=postgres://memora:LA_CLAVE@db:5432/memora`, `JWT_SECRET` y las variables del correo. Los
-     valores van sin comillas.
+   - `api.env`: `DATABASE_URL=postgres://memora:LA_CLAVE@db:5432/memora`, `JWT_SECRET`, `PUBLIC_URL` (la
+     dirección del paso 4) y las variables del correo. Los valores van sin comillas.
 3. `deploy/publicar.sh` construye la versión de `main`, crea la base sin los datos de ejemplo y arranca todo.
 4. `tailscale funnel --bg --https=10000 http://127.0.0.1:3190` la publica. Funnel solo admite los puertos 443, 8443 y 10000.
 5. Copia `deploy/memora-respaldo.*` en `~/.config/systemd/user/` y activa la copia diaria con

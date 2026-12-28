@@ -5,13 +5,16 @@ file="${1:?Uso: restaurar.sh <archivo.dump>}"
 [[ -f "$file" ]] || { echo "No existe $file" >&2; exit 1; }
 compose up -d --wait db
 
-# The whole file is read before touching anything: psql would commit what it got from a backup cut halfway.
+# The whole file is read before touching anything, and its COMMIT is the last line: a backup cut halfway or a Ctrl-C
+# never leaves part of it saved (psql -1 would commit whatever it had received when its input ends).
 mkdir -p "$BACKUPS"
 script="$(mktemp "$BACKUPS/restaurar-XXXXXX.sql")"
 trap 'rm -f "$script"' EXIT
-echo 'SET client_min_messages = warning; DROP SCHEMA IF EXISTS memora CASCADE;' > "$script"
+echo 'BEGIN; SET client_min_messages = warning; DROP SCHEMA IF EXISTS memora CASCADE;' > "$script"
 compose exec -T db pg_restore -f - < "$file" >> "$script" || { echo "La copia está dañada: no se cambió nada." >&2; exit 1; }
 grep -q '^CREATE TABLE memora.app_user ' "$script" || { echo "No es una copia de Memora: no se cambió nada." >&2; exit 1; }
+
+echo 'COMMIT;' >> "$script"
 
 read -rp "Se reemplaza TODA la base por $(basename "$file"). Escribe «si» para seguir: " answer
 [[ "$answer" == si ]] || exit 1
@@ -20,5 +23,9 @@ read -rp "Se reemplaza TODA la base por $(basename "$file"). Escribe «si» para
 # Whatever happens from here on, the API starts again.
 trap 'rm -f "$script"; compose up -d --wait api' EXIT
 compose stop api
-sql -1 < "$script" > /dev/null || { echo "No se pudo restaurar: siguen los datos de antes." >&2; exit 1; }
+sql < "$script" > /dev/null || {
+  # If it was cut right at the end, PostgreSQL may have got the COMMIT already.
+  echo "No terminó. No hay nada a medias: está todo lo de antes o todo lo de la copia. Revísalo antes de seguir." >&2
+  exit 1
+}
 echo "Base restaurada."

@@ -21,7 +21,8 @@ if [[ "$(sql -Atc "SELECT to_regnamespace('memora') IS NULL")" == t ]]; then
   # Only the structure: the sample data has accounts and people that do not exist.
   marker='^-- DATOS DE EJEMPLO'
   [[ "$(grep -c "$marker" "$source/db/schema.sql")" == 1 ]] || { echo "No se encontró dónde empiezan los datos de ejemplo." >&2; exit 1; }
-  sed "/$marker/,\$d" "$source/db/schema.sql" | sql -1
+  # COMMIT last, so that an interruption leaves no half-made database.
+  { echo 'BEGIN;' && sed "/$marker/,\$d" "$source/db/schema.sql" && echo 'COMMIT;'; } | sql
   echo "Base creada, sin datos de ejemplo."
 else
   "$DEPLOY/respaldar.sh" antes-de-publicar
