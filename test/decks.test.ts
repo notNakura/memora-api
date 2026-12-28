@@ -60,7 +60,8 @@ describe('POST /institutions/:institutionId/decks', () => {
     expect(res.status).toBe(201);
     expect(res.body.deck).toMatchObject({ subjectId: 1, name: 'Relacional', description: 'Repaso', visibility: 'private' });
     expect(res.body.deck.cards).toMatchObject([
-      { ...basic, version: 1 },
+      // Completed with the answer of another card; the cloze has only one other answer to take, so it stays without them.
+      { ...basic, options: [...basic.options, { text: 'foránea', isCorrect: false }], version: 1 },
       { ...cloze, unitId: null, options: [] },
       { ...ordering, options: [] },
     ]);
@@ -71,7 +72,7 @@ describe('POST /institutions/:institutionId/decks', () => {
     const mine = await pull(luis);
     expect(mine.deck.map((d) => d.deck_id)).toContain(res.body.deck.deckId);
     expect(mine.card.filter((c) => c.deck_id === res.body.deck.deckId)).toHaveLength(3);
-    expect(mine.card_option.filter((o) => o.card_id === cardIds[0])).toHaveLength(3);
+    expect(mine.card_option.filter((o) => o.card_id === cardIds[0])).toHaveLength(4);
   });
 
   it('names the card with the error in Spanish and saves nothing', async () => {
@@ -205,9 +206,10 @@ describe('PATCH and DELETE /institutions/:institutionId/decks/:deckId', () => {
     expect(after.rows[1].updated_at > rows[1].updated_at).toBe(true);
     expect(await progress()).toEqual(before);
 
-    const fewer = await send('patch', pathOf(1), maria, { cards: [{ cardId: 2, ...card, options: options.slice(0, 2) }] });
-    expect(fewer.status).toBe(400);
-    expect(fewer.body.error.fields['cards.0.options']).toContain('Tarjeta 1: ya se usó en una evaluación');
+    const steps = { ...card, type: 'ordering', back: 'Uno|Muchos', options: [] };
+    const without = await send('patch', pathOf(1), maria, { cards: [{ cardId: 2, ...steps }] });
+    expect(without.status).toBe(400);
+    expect(without.body.error.fields['cards.0.options']).toContain('Tarjeta 1: ya se usó en una evaluación');
   });
 
   it('adds and deletes cards in one save; deleting is logical and audited', async () => {
