@@ -626,6 +626,37 @@ describe('roster CSV import (screen 36, docs/06_importacion_csv.md)', () => {
     expect(last.body.lastImport).toMatchObject({ fileName: 'inscritos_SI3_2026-II.csv', created: 3, loaded: 3, errors: [] });
   });
 
+  it('the enrollment date is when the list let the person in, not when they asked; someone already in keeps theirs', async () => {
+    const inst = await insertInstitution();
+    const code = await insertSection(inst.institutionId, inst.areaId);
+    const people = [
+      { nationalId: 'V-11111781', before: 'pending' },
+      { nationalId: 'V-11111782', before: 'active' },
+    ];
+    const lines = ['cedula,nombres,apellidos,correo,rol,seccion'];
+    for (const { nationalId, before } of people) {
+      const person = await signUpComplete(ctx, { nationalId });
+      await ctx.pool.query(
+        `INSERT INTO enrollment (section_id, student_id, status, enrolled_at)
+         SELECT s.section_id, u.user_id, $3, '2026-09-10 08:00' FROM section s, app_user u WHERE s.join_code = $1 AND u.email = $2`,
+        [code, person.email, before],
+      );
+      lines.push(`${nationalId},Ana,Ríos,${person.email},estudiante,${code}`);
+    }
+    const res = await send(inst, 'import', lines.join('\n'));
+    expect(res.body.roster).toMatchObject({ loaded: 2, errorCount: 0 });
+    const { rows } = await ctx.pool.query(
+      `SELECT u.national_id, e.status, e.enrolled_at > LOCALTIMESTAMP - INTERVAL '1 minute' AS now
+         FROM enrollment e JOIN section s ON s.section_id = e.section_id JOIN app_user u ON u.user_id = e.student_id
+        WHERE s.join_code = $1 ORDER BY u.national_id`,
+      [code],
+    );
+    expect(rows).toEqual([
+      { national_id: 'V-11111781', status: 'active', now: true },
+      { national_id: 'V-11111782', status: 'active', now: false },
+    ]);
+  });
+
   it('marks row errors with their reason and loads only the valid rows', async () => {
     const inst = await insertInstitution();
     const holder = await signUpComplete(ctx, { nationalId: 'V-11111173' });
