@@ -228,7 +228,7 @@ describe('when the email fails', () => {
 });
 
 describe('mail settings', () => {
-  const base = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'x'.repeat(32) };
+  const base = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'x'.repeat(32), PUBLIC_URL: 'https://servidor.ejemplo' };
   const smtpEnv = {
     SMTP_HOST: 'smtp.ejemplo.com',
     SMTP_PORT: '587',

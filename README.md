@@ -84,6 +84,23 @@ npm run dev            # servidor en http://localhost:3000
 
 La base de datos se crea con `db/schema.sql`, que incluye datos de ejemplo.
 
+## Dirección pública y enlace de invitación
+
+| Variable | Qué es | Ejemplo |
+|---|---|---|
+| `PUBLIC_URL` | Dirección con la que los teléfonos llegan al servidor, con su puerto si lo tiene y sin nada después | `https://servidor.ejemplo:10000` |
+| `SUPPORT_EMAIL` | Correo que nombran los mensajes de cuenta desactivada y de institución suspendida (opcional, hasta 60 caracteres) | `ayuda@example.com` |
+
+- El enlace y el QR para entrar a una sección son `PUBLIC_URL/u/CODIGO`. La aplicación solo acepta los del servidor con el que
+  se compiló, así que `PUBLIC_URL` debe ser igual a su `EXPO_PUBLIC_API_URL`.
+- En desarrollo, sin `PUBLIC_URL`, se usa `http://localhost:PORT`. Para probar con un teléfono pon la IP de tu computadora:
+  `PUBLIC_URL=http://192.168.1.10:3000`. En producción es obligatoria y tiene que ser https: sin ella la API no arranca.
+- `GET /u/CODIGO` es una página pública con el código y el botón «Abrir en Memora» (`memora://u/CODIGO`). Es igual exista o no
+  el código, no consulta la base de datos y no carga nada de otros sitios.
+- Si la dirección cambia, los enlaces y QR ya repartidos dejan de servir, y la aplicación se compila de nuevo con la nueva. El
+  código sigue siendo el mismo.
+- Sin `SUPPORT_EMAIL`, los mensajes piden comunicarse con el equipo de Memora y no nombran ningún correo.
+
 ## Correo
 
 Los códigos de verificación y de cambio de contraseña se envían por SMTP. La cuenta se configura solo con variables de
@@ -99,7 +116,7 @@ entorno:
 | `MAIL_FROM` | Remitente que ve la persona | `"Memora <cuenta@gmail.com>"` |
 
 - **En desarrollo**, sin ninguna de ellas, los códigos se muestran en la consola del servidor.
-- **En producción** define `NODE_ENV=production`: la API no arranca si falta alguna, y los códigos nunca salen por la
+- **En producción** define `NODE_ENV=production`: la API no arranca si falta alguna (ni sin `PUBLIC_URL`), y los códigos nunca salen por la
   consola ni por los registros. **Si olvidas `NODE_ENV`** (o copias el `development` de `.env.example`) y tampoco defines
   las variables del correo, la API arranca igual, nadie recibe correos y los códigos quedan escritos en la consola.
 
