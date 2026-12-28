@@ -42,6 +42,11 @@ async function newDeck(authorId: number, visibility: string, subjectId = 1): Pro
   const [{ card_id }] = await q(`INSERT INTO card (deck_id, front, back) VALUES ($1, 'P', 'R') RETURNING card_id`, [deck_id]);
   return { deckId: deck_id, cardId: card_id };
 }
+const leave = (person: Person) => ok(send('post', '/sections/1/leave', person.accessToken));
+const membershipId = async (person: Person) =>
+  (await q(`SELECT membership_id FROM membership WHERE user_id = $1 AND role = 'student'`, [person.id]))[0].membership_id;
+const member = async (person: Person, action: 'remove' | 'reinstate') =>
+  ok(send('post', `/admin/institutions/1/members/${await membershipId(person)}/${action}`, pedro));
 const setVisibility = (deckId: number, visibility: string) =>
   q('UPDATE deck SET visibility = $2 WHERE deck_id = $1', [deckId, visibility]);
 const subscribe = (person: Person, deckId: number) =>
@@ -176,10 +181,15 @@ describe('progress made offline before losing the deck', () => {
 
   it('accepts what was studied before the student left or was removed', async () => {
     const [left, removed, expelled] = [await newStudent(), await newStudent(), await newStudent()];
-    const end = 'UPDATE enrollment SET status = $2, ended_at = LOCALTIMESTAMP WHERE student_id = $1';
-    await q(end, [left.id, 'left']);
-    await q(end, [removed.id, 'removed']);
-    await q(`UPDATE membership SET status = 'removed' WHERE user_id = $1`, [expelled.id]);
+    await leave(left);
+    await member(expelled, 'remove');
+    // No route removes someone from a section yet: whichever does must log the previous status, like this.
+    await q(`UPDATE enrollment SET status = 'removed', ended_at = LOCALTIMESTAMP WHERE student_id = $1`, [removed.id]);
+    await q(
+      `INSERT INTO audit_log (user_id, institution_id, action, table_name, record_id, old_value, new_value)
+       VALUES (2, 1, 'enrollment_removed', 'enrollment', $1, '{"status":"active"}', '{"status":"removed"}')`,
+      [`1-${removed.id}`],
+    );
     const deck = await newDeck(2, 'section');
     for (const person of [left, removed, expelled]) await expectAccepted(person, deck);
   });
@@ -187,7 +197,7 @@ describe('progress made offline before losing the deck', () => {
   it('accepts a section deck after its author left or stopped teaching the section', async () => {
     const [student, author] = [await newStudent(), await newStudent()];
     const byClassmate = await newDeck(author.id, 'section');
-    await q(`UPDATE enrollment SET status = 'left', ended_at = LOCALTIMESTAMP WHERE student_id = $1`, [author.id]);
+    await leave(author);
     await expectAccepted(student, byClassmate);
 
     const byTeacher = await newDeck(2, 'section');
@@ -228,14 +238,9 @@ describe('progress made offline before asking to join again', () => {
     );
     return [row.member, row.enrolled];
   };
-  const membershipId = async (person: Person) =>
-    (await q(`SELECT membership_id FROM membership WHERE user_id = $1 AND role = 'student'`, [person.id]))[0].membership_id;
-  const leave = (person: Person) => ok(send('post', '/sections/1/leave', person.accessToken));
   const joinSection = (person: Person) => ok(send('post', '/sections/join', person.accessToken, { code: SECTION }));
   const joinInstitution = (person: Person) =>
     ok(send('post', '/institutions/join', person.accessToken, { code: INSTITUTION, role: 'student' }));
-  const member = async (person: Person, action: 'remove' | 'reinstate') =>
-    ok(send('post', `/admin/institutions/1/members/${await membershipId(person)}/${action}`, pedro));
   const decideSection = (person: Person, decision: 'approve' | 'reject') =>
     ok(send('post', '/institutions/1/teacher/sections/1/requests/decision', maria, { decision, studentIds: [person.id] }));
   const decideInstitution = async (person: Person, decision: 'approve' | 'reject') =>
@@ -344,6 +349,19 @@ describe('progress made offline before asking to join again', () => {
     // Someone only invited has not finished signing up: the route answers before looking at the cards.
     const body = { device: 'Prueba', changes: [{ id: 1, op: 'insert', recordId: '1', ...review(shared.cardId) }] };
     expect((await send('post', '/sync/push', invited.accessToken, body)).status).toBe(403);
+  });
+
+  it('keeps rejecting who withdrew the request or lost the invitation before being accepted', async () => {
+    const withdrawn = await newStudent(null);
+    await joinSection(withdrawn);
+    await leave(withdrawn);
+    expect(await statusOf(withdrawn)).toEqual(['active', 'left']);
+    await expectAllRejected(withdrawn, [assigned, assessed]);
+
+    const uninvited = await newStudent(1, 'invited');
+    await member(uninvited, 'remove');
+    expect(await statusOf(uninvited)).toEqual(['removed', 'active']);
+    await expectAllRejected(uninvited, [assigned, assessed, shared]);
   });
 
   it('does not let them read the decks while they wait', async () => {

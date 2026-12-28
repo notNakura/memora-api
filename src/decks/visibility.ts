@@ -7,12 +7,12 @@ const EVER_TAUGHT = (user: string) => `(s.teacher_id = ${user} OR EXISTS (
          AND ${user}::text IN (l.old_value::jsonb ->> 'teacherId', l.new_value::jsonb ->> 'teacherId')))`;
 
 /**
- * The membership or enrollment was active at some point. Asking to join again turns an ended row into pending (and
- * into rejected if nobody approves it), so its status alone forgets it: the log keeps who left, was removed or was
- * approved. Whoever only was invited, pending or rejected has no such entry.
+ * The membership or enrollment was active at some point. Any other status alone does not tell: a withdrawn request or
+ * invitation also ends as left or removed, and asking to join again turns an ended row into pending. The log keeps the
+ * status before each exit and every approval, so whoever was never accepted has no entry with active.
  */
-const EVER_ACTIVE = (table: 'membership' | 'enrollment', status: string, recordId: string, ended: string) =>
-  `(${status} IN ('active', ${ended}) OR EXISTS (
+const EVER_ACTIVE = (table: 'membership' | 'enrollment', status: string, recordId: string) =>
+  `(${status} = 'active' OR EXISTS (
       SELECT 1 FROM audit_log l WHERE l.table_name = '${table}' AND l.record_id = ${recordId}
          AND 'active' IN (l.old_value::jsonb ->> 'status', l.new_value::jsonb ->> 'status')))`;
 
@@ -24,9 +24,9 @@ const EVER_ACTIVE = (table: 'membership' | 'enrollment', status: string, recordI
  * since: what the caller may have seen at some point.
  */
 const deckScope = (ever: boolean) => {
-  const member = ever ? EVER_ACTIVE('membership', 'm.status', 'm.membership_id::text', `'removed'`) : `m.status = 'active'`;
+  const member = ever ? EVER_ACTIVE('membership', 'm.status', 'm.membership_id::text') : `m.status = 'active'`;
   const enrolled = ever
-    ? EVER_ACTIVE('enrollment', 'e.status', `e.section_id || '-' || e.student_id`, `'left', 'removed'`)
+    ? EVER_ACTIVE('enrollment', 'e.status', `e.section_id || '-' || e.student_id`)
     : `e.status = 'active'`;
   const teaches = ever ? EVER_TAUGHT : (user: string) => `s.teacher_id = ${user}`;
   return `
