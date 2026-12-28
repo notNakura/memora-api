@@ -1,6 +1,7 @@
 // Moderación y bitácora (screen 37, CU-29, CU-32, RF-49, RF-54): reported public decks and cards, and the
 // audit log of the institution. The audit log is only read here, never synced to the phone.
 import type { Pool, PoolClient } from 'pg';
+import { refreshDiagnostic } from '../assessments/diagnostic.js';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { isAskedCopy } from '../decks/asked-cards.js';
@@ -108,8 +109,10 @@ export function createModerationService(pool: Pool) {
    * image card whose author deleted it and whose image is gone (images/usage.ts).
    */
   async function lockCard(client: PoolClient, institutionId: number, cardId: number) {
-    const { rows } = await client.query<{ card_id: number; is_active: boolean }>(
-      `SELECT c.card_id, c.is_active FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
+    // The deck first, like every edit of its cards.
+    await client.query('SELECT 1 FROM deck WHERE deck_id = (SELECT deck_id FROM card WHERE card_id = $1) FOR UPDATE', [cardId]);
+    const { rows } = await client.query<{ deck_id: number; is_active: boolean }>(
+      `SELECT c.deck_id, c.is_active FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
         WHERE c.card_id = $1 AND ar.institution_id = $2 AND NOT d.is_deleted AND d.visibility <> 'private'
           AND NOT ${isAskedCopy('c')} AND (c.type <> 'image_occlusion' OR c.image_id IS NOT NULL)
         FOR UPDATE OF c`,
@@ -147,6 +150,7 @@ export function createModerationService(pool: Pool) {
         cardId,
         !hidden,
       ]);
+      await refreshDiagnostic(client, card.deck_id);
       if (hidden) await closeReports(client, { cardId }, 'fixed', userId, 'Tarjeta ocultada por moderación.');
       await audit(client, {
         userId,
@@ -274,7 +278,7 @@ export function createModerationService(pool: Pool) {
         `SELECT l.audit_id, to_char(l.occurred_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS occurred_at, l.user_id,
                 ${PERSON_NAME} AS actor_name, l.action, l.table_name, l.record_id, l.old_value, l.new_value
            FROM audit_log l JOIN app_user u ON u.user_id = l.user_id
-          WHERE l.institution_id = $1
+          WHERE l.institution_id = $1 AND l.action <> 'card_kept' -- made by the server, also in private decks
             AND ($2::text IS NULL OR l.action = $2)
             AND ($3::int IS NULL OR l.user_id = $3)
             AND ($4::date IS NULL OR ${localDateOf('l.occurred_at')} >= $4::date)

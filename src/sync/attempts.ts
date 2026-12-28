@@ -2,7 +2,7 @@
 // whether it is right, the mastery and the grade are always computed here, once, when the attempt is finished.
 import type { PoolClient } from 'pg';
 import { hadFirstVoided, isVoided } from '../assessments/voided-attempts.js';
-import { reviewedCard } from '../decks/asked-cards.js';
+import { keptOption, reviewedCard } from '../decks/asked-cards.js';
 import { STUDIABLE_CARDS } from '../decks/visibility.js';
 import { notifyGraded } from '../notices/notices.js';
 import { PHONE_DATE, REASONS, reject } from './rejections.js';
@@ -17,11 +17,20 @@ const assertDate = (value: unknown) => {
   if (!PHONE_DATE.test(String(value))) reject(REASONS.invalid);
 };
 
-/** A diagnostic has no section: it is for whoever may study its cards, with the same rule as their reviews. */
-async function assertStudiable(client: PoolClient, assessmentId: unknown, userId: number) {
+/**
+ * A diagnostic has no section: it is for whoever may study its cards, with the same rule as their reviews, and only once
+ * per deck, whichever of its samples each phone had.
+ */
+async function assertDiagnostic(client: PoolClient, assessmentId: unknown, userId: number) {
   const { rows } = await client.query<{ card_id: number }>('SELECT card_id FROM question WHERE assessment_id = $1', [assessmentId]);
   const { rowCount } = await client.query(STUDIABLE_CARDS, [userId, rows.map((r) => r.card_id)]);
   if (!rowCount) reject(REASONS.deckNotVisible);
+  const taken = await client.query(
+    `SELECT 1 FROM attempt t JOIN assessment a ON a.assessment_id = t.assessment_id AND a.type = 'diagnostic'
+      WHERE t.student_id = $1 AND a.deck_id = (SELECT deck_id FROM assessment WHERE assessment_id = $2) LIMIT 1`,
+    [userId, assessmentId],
+  );
+  if (taken.rowCount) reject(REASONS.attemptTaken);
 }
 
 /** The phone of an attempt its teacher voided may send any part of it, again or for the first time. */
@@ -60,7 +69,7 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
   );
   const row = rows[0];
   if (!row?.allowed) return reject(REASONS.noAccess);
-  if (row.diagnostic) await assertStudiable(client, payload.assessment_id, userId);
+  if (row.diagnostic) await assertDiagnostic(client, payload.assessment_id, userId);
   if (row.suspended) reject(REASONS.suspended);
   if (row.early) reject(REASONS.early);
   if (row.late) reject(REASONS.late);
@@ -110,16 +119,21 @@ export async function addAttempt(client: PoolClient, payload: Payload, userId: n
   return updateAttempt(client, payload, userId);
 }
 
-/** One answer per question; the first one counts. No option means "No lo sé todavía" or that the time ran out. */
+/**
+ * One answer per question; the first one counts. No option means "No lo sé todavía" or that the time ran out. The answer
+ * to a diagnostic may name an option by the id it had before its card was corrected.
+ */
 export async function addAnswer(client: PoolClient, payload: Payload, userId: number): Promise<Status> {
   const optionId = payload.selected_option_id ?? null;
-  const { rows } = await client.query<{ graded: boolean; answered: boolean; asked: boolean; is_correct: boolean | null }>(
+  // An edit that is moving the question to a copy of its card (keepAskedCards) ends first, or waits for this answer.
+  await client.query('SELECT 1 FROM question WHERE question_id = $1 FOR KEY SHARE', [payload.question_id]);
+  const { rows } = await client.query<{ graded: boolean; answered: boolean; asked: boolean; option_id: number | null; is_correct: boolean | null }>(
     `SELECT t.mastery_pct IS NOT NULL AS graded, a.attempt_id IS NOT NULL AS answered, q.question_id IS NOT NULL AS asked,
-            o.is_correct
+            o.option_id, o.is_correct
        FROM attempt t
        LEFT JOIN question q ON q.assessment_id = t.assessment_id AND q.question_id = $3
        LEFT JOIN answer a ON a.attempt_id = t.attempt_id AND a.question_id = q.question_id
-       LEFT JOIN card_option o ON o.card_id = q.card_id AND o.option_id = $4
+       LEFT JOIN card_option o ON o.card_id = q.card_id AND o.option_id = ${keptOption('q', '$4')}
       WHERE t.attempt_id = $1 AND t.student_id = $2`,
     [payload.attempt_id, userId, payload.question_id, optionId],
   );
@@ -131,7 +145,7 @@ export async function addAnswer(client: PoolClient, payload: Payload, userId: nu
   if (optionId !== null && row.is_correct === null) reject(REASONS.invalid);
   await client.query(
     'INSERT INTO answer (attempt_id, question_id, selected_option_id, is_correct, response_time_ms) VALUES ($1, $2, $3, $4, $5)',
-    [payload.attempt_id, payload.question_id, optionId, row.is_correct ?? false, payload.response_time_ms ?? null],
+    [payload.attempt_id, payload.question_id, row.option_id, row.is_correct ?? false, payload.response_time_ms ?? null],
   );
   return 'applied';
 }

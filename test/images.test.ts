@@ -132,6 +132,7 @@ describe('GET /images/:imageId', () => {
 
   it('is also for whoever has it in an assessment, and the download of the phone names it', async () => {
     const deck = await t.createDeck();
+    await t.query('DELETE FROM assessment WHERE deck_id = $1', [deck.deckId]); // its diagnostic, which never asks an image
     const exam = await t.createDraft(deck.deckId);
     const imageId = await newImage(t.maria);
     const { cardId } = exam.questions[0];

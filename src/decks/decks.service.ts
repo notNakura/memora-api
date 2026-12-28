@@ -1,6 +1,7 @@
 // Create, copy, edit and delete decks and cards (RF-05, RF-07, RF-29, RF-31; CU-05, CU-06, CU-21, CU-22). Only the author writes, and
 // an edit never touches the card_state or review_log of existing cards: students keep their progress.
 import type { Pool, PoolClient } from 'pg';
+import { refreshDiagnostic } from '../assessments/diagnostic.js';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
@@ -353,6 +354,7 @@ export function createDecksService(pool: Pool) {
         await assertImageLimits(client, actor.userId, rows[0].deck_id);
         await visibilityChanged(client, rows[0].deck_id, null, input.visibility);
         await completeDeckOptions(client, rows[0].deck_id);
+        await refreshDiagnostic(client, rows[0].deck_id);
         return rows[0].deck_id;
       }),
 
@@ -381,6 +383,7 @@ export function createDecksService(pool: Pool) {
         await copyCards(client, actor.userId, sourceDeckId, rows[0].deck_id);
         await assertImageLimits(client, actor.userId, rows[0].deck_id);
         await completeDeckOptions(client, rows[0].deck_id);
+        await refreshDiagnostic(client, rows[0].deck_id);
         return rows[0].deck_id;
       }),
 
@@ -401,7 +404,6 @@ export function createDecksService(pool: Pool) {
             visibility,
           ],
         );
-        await visibilityChanged(client, deckId, deck.visibility, visibility);
         const cards = withOptions(deck, patch);
         const rewritten = await updateCards(client, actor, deck, cards);
         const closing = { status: 'fixed', reviewerId: actor.userId, by: 'author' } as const;
@@ -415,6 +417,8 @@ export function createDecksService(pool: Pool) {
         // Whoever is over the limits can still save anything else.
         if (cards.some((c) => c.imageId)) await assertImageLimits(client, actor.userId, deckId);
         await completeDeckOptions(client, deckId); // the cards that were not sent
+        await refreshDiagnostic(client, deckId);
+        await visibilityChanged(client, deckId, deck.visibility, visibility);
         return loadDeck(client, deckId);
       }),
 

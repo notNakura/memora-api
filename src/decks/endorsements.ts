@@ -27,10 +27,13 @@ export async function requestEndorsements(
   return rowCount ?? 0;
 }
 
+const REACH: NewDeck['visibility'][] = ['private', 'section', 'institution'];
+
 /**
- * Call it in the transaction that saved the new visibility. `before` is null for a new deck. A private deck loses its
- * endorsement, since its author can change it out of sight: the teacher reads it again when it is shared. A rejection
- * stays, with the comment that tells the author what to fix.
+ * Call it in the transaction that saved the new visibility, after any change of the cards. `before` is null for a new
+ * deck. A private deck loses its endorsement, since its author can change it out of sight: the teacher reads it again when
+ * it is shared. A rejection stays, with the comment that tells the author what to fix. When more people see the deck, its
+ * old diagnostics no longer admit new attempts: they keep cards that were corrected or deleted before those people came.
  */
 export async function visibilityChanged(
   client: PoolClient,
@@ -39,6 +42,9 @@ export async function visibilityChanged(
   after: NewDeck['visibility'],
 ) {
   if (after === 'section') await requestEndorsements(client, { deckId, reopen: before !== 'section' });
+  if (before && REACH.indexOf(after) > REACH.indexOf(before)) {
+    await client.query(`UPDATE assessment SET status = 'draft' WHERE deck_id = $1 AND type = 'diagnostic' AND status = 'closed'`, [deckId]);
+  }
   if (after === 'private') {
     await client.query(`DELETE FROM deck_endorsement WHERE deck_id = $1 AND status <> 'rejected'`, [deckId]);
   }
