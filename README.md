@@ -6,7 +6,7 @@ espaciada del Grupo 8 de Sistemas de Información III (UNERG).
 ## Tecnologías
 
 Node.js y TypeScript, Express 5, PostgreSQL 17, bcrypt para las contraseñas, tokens JWT firmados (jose), validación
-con zod y pruebas con Vitest y Supertest.
+con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
 
 ## Qué ofrece
 
@@ -73,8 +73,36 @@ npm run dev            # servidor en http://localhost:3000
 
 La base de datos se crea con `db/schema.sql`, que incluye datos de ejemplo.
 
-Mientras no haya una cuenta de correo configurada, los códigos de verificación y de cambio de contraseña se
-muestran en la consola del servidor.
+## Correo
+
+Los códigos de verificación y de cambio de contraseña se envían por SMTP. La cuenta se configura solo con variables de
+entorno:
+
+| Variable | Qué es | Ejemplo |
+|---|---|---|
+| `SMTP_HOST` | Servidor de correo | `smtp.gmail.com` |
+| `SMTP_PORT` | Puerto | `465` |
+| `SMTP_SECURITY` | `tls` (cifrado desde el inicio, puerto 465) o `starttls` (puerto 587) | `tls` |
+| `SMTP_USER` | Usuario de la cuenta | `cuenta@gmail.com` |
+| `SMTP_PASSWORD` | Contraseña de la cuenta | — |
+| `MAIL_FROM` | Remitente que ve la persona | `"Memora <cuenta@gmail.com>"` |
+
+- **En desarrollo**, sin ninguna de ellas, los códigos se muestran en la consola del servidor.
+- **En producción** define `NODE_ENV=production`: la API no arranca si falta alguna, y los códigos nunca salen por la
+  consola ni por los registros.
+
+Para usar una cuenta de Gmail:
+
+1. Activa la verificación en dos pasos de la cuenta de Google.
+2. Crea una contraseña de aplicación en <https://myaccount.google.com/apppasswords>.
+3. Pon esa contraseña de 16 letras, sin espacios, en `SMTP_PASSWORD`. La contraseña normal de la cuenta no sirve.
+4. Usa los valores de ejemplo de la tabla, con la misma dirección en `SMTP_USER` y en `MAIL_FROM`.
+
+Gmail limita cuántos correos puede enviar una cuenta al día.
+
+El servidor responde a la aplicación sin esperar al correo, para que ni la respuesta ni su duración revelen si una cuenta
+existe. Si el envío falla queda en el registro, por ejemplo `Email not sent (verification code, user 12): EAUTH 535`
+(usuario o contraseña del correo incorrectos), y la persona puede pedir otro código al minuto.
 
 ## Pruebas
 

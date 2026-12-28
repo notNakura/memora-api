@@ -278,10 +278,10 @@ export function createMembersService(pool: Pool, resets: PasswordResetService) {
      * the answer nor the audit row includes it.
      */
     async startPasswordReset({ userId, scope }: Actor, membershipId: number): Promise<void> {
-      const { email, code } = await withTransaction(pool, async (client) => {
+      const issued = await withTransaction(pool, async (client) => {
         const current = await lockMembership(client, scope.institutionId, membershipId);
         if (current.status !== 'active') throw notActive();
-        const issued = await resets.issueForMember(client, current.user_id, userId);
+        const reset = await resets.issueForMember(client, current.user_id, userId);
         await audit(client, {
           userId,
           institutionId: scope.institutionId,
@@ -290,9 +290,9 @@ export function createMembersService(pool: Pool, resets: PasswordResetService) {
           recordId: current.user_id,
           newValue: { membershipId, name: current.name },
         });
-        return issued;
+        return reset;
       });
-      await resets.send(email, code);
+      void resets.send(issued.userId, issued.email, issued.code);
     },
 
     /**

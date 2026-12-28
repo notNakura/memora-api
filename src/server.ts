@@ -11,6 +11,7 @@ const pool = createPool(config.databaseUrl);
 
 createApp(config, pool).listen(config.port, () => {
   console.log(`Memora API on http://localhost:${config.port}`);
+  if (!config.mail) console.warn('No mail server configured: the codes are shown in this console (development only).');
 });
 
 // The catalog of badges can grow without touching the database by hand.

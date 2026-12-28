@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import { type EmailCodes, MAX_ATTEMPTS, resendTooSoon } from './email-codes.js';
-import type { Mailer } from './mailer.js';
+import { deliver, type Mailer } from './mailer.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 import type { TokenClaims, TokenPair, TokenService } from './tokens.js';
 import {
@@ -216,7 +216,7 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
         await codes.replaceCode(client, id, 'verify_email', code);
         return { userId: id, sendCode: true };
       });
-      if (sendCode) await mailer.sendVerificationCode(email, code);
+      if (sendCode) void deliver('verification code', userId, () => mailer.sendVerificationCode(email, code));
       return sessionFor(userId, tokens.credentialVersion(passwordHash));
     },
 
@@ -261,7 +261,7 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
         await codes.replaceCode(client, userId, 'verify_email', code);
         return user.email;
       });
-      if (email) await mailer.sendVerificationCode(email, code);
+      if (email) void deliver('verification code', userId, () => mailer.sendVerificationCode(email, code));
     },
 
     /** Step 3: personal data; activates the roster invitations of this account (CU-01 step 9). */
