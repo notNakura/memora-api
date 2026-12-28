@@ -124,6 +124,12 @@ it('keeps who presented it and left the section, but not who left without presen
   const { body } = await get(exam.assessmentId);
   expect(body.students).toMatchObject([{ studentId: CARLA, isEnrolled: false, countingAttempt: 1 }]);
   expect(body.summary).toMatchObject({ studentCount: 1, submittedCount: 1 });
+  // The list and the assessment itself say the same as the grades.
+  const { body: list } = await t.send('get', ASSESSMENTS, t.maria);
+  const { body: detail } = await t.send('get', `${ASSESSMENTS}/${exam.assessmentId}`, t.maria);
+  for (const assessment of [list.assessments.find((a: Row) => a.assessmentId === exam.assessmentId), detail.assessment, body.assessment]) {
+    expect(assessment).toMatchObject({ studentCount: 1, submittedCount: 1 });
+  }
 });
 
 it('of an archived section only the grades can be read, and it is listed apart', async () => {
