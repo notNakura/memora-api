@@ -15,7 +15,7 @@ con zod y pruebas con Vitest y Supertest.
 - Ingreso a secciones e instituciones por código, según su modo de ingreso (abierto, con aprobación o solo inscritos).
 - Registro de instituciones, administración de áreas, usuarios, lista de inscritos (CSV), moderación y bitácora.
 - Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor.
-- Creación de mazos con sus tarjetas, con visibilidad privada, de sección o de institución.
+- Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
 
 Cada consulta se limita a la institución activa y al rol de quien la hace.
