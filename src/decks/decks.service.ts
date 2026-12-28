@@ -1,4 +1,4 @@
-// Create, edit and delete decks and cards (RF-05, RF-07, RF-31; CU-05, CU-06, CU-22). Only the author writes, and
+// Create, copy, edit and delete decks and cards (RF-05, RF-07, RF-29, RF-31; CU-05, CU-06, CU-21, CU-22). Only the author writes, and
 // an edit never touches the card_state or review_log of existing cards: students keep their progress.
 import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
@@ -6,6 +6,7 @@ import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import type { InstitutionScope } from '../scoping/index.js';
 import { type CardInput, cardError, type DeckPatch, type NewDeck } from './validation.js';
+import { VISIBLE_DECKS } from './visibility.js';
 
 type Actor = { userId: number; scope: InstitutionScope };
 type Option = { optionId: number; text: string; isCorrect: boolean };
@@ -13,7 +14,8 @@ type Option = { optionId: number; text: string; isCorrect: boolean };
 export type Card = {
   cardId: number;
   unitId: number | null;
-  type: CardInput['type'];
+  /** A copy may bring image_occlusion cards, which the editor does not create yet. */
+  type: CardInput['type'] | 'image_occlusion';
   front: string;
   back: string;
   version: number;
@@ -42,8 +44,11 @@ const invalid = (...errors: [string, string][]) =>
 /** Same answer for a missing deck, another author's deck and a deck of another institution. */
 const deckNotFound = () => new ApiError(404, 'DECK_NOT_FOUND', 'No encontramos ese mazo entre los tuyos.');
 
+/** Same answer for a missing deck and one the caller cannot see. */
+export const deckNotVisible = () => new ApiError(404, 'DECK_NOT_FOUND', 'No encontramos ese mazo.');
+
 /** What an edit can change, to tell whether a card really changed. */
-const contentOf = (c: Omit<CardInput, 'cardId'>) =>
+const contentOf = (c: Pick<Card, 'type' | 'unitId' | 'front' | 'back'> & { options: CardInput['options'] }) =>
   JSON.stringify([c.type, c.unitId, c.front, c.back, c.options.map((o) => [o.text, o.isCorrect])]);
 
 async function loadDeck(client: PoolClient, deckId: number): Promise<Deck> {
@@ -191,6 +196,24 @@ async function deactivateCards(client: PoolClient, { userId, scope }: Actor, dec
   }
 }
 
+/** Copies the active cards in order, with their options and the new author's "Nueva" state. */
+async function copyCards(client: PoolClient, authorId: number, fromDeckId: number, toDeckId: number) {
+  await client.query(
+    `WITH pair AS (
+       SELECT old_id, nextval(pg_get_serial_sequence('card', 'card_id'))::int AS new_id
+         FROM (SELECT card_id AS old_id FROM card WHERE deck_id = $2 AND is_active ORDER BY card_id) c
+     ), new_card AS (
+       INSERT INTO card (card_id, deck_id, unit_id, type, front, back, image_url)
+       SELECT p.new_id, $3, c.unit_id, c.type, c.front, c.back, c.image_url FROM pair p JOIN card c ON c.card_id = p.old_id
+     ), new_option AS (
+       INSERT INTO card_option (card_id, text, is_correct)
+       SELECT p.new_id, o.text, o.is_correct FROM pair p JOIN card_option o ON o.card_id = p.old_id ORDER BY o.option_id
+     )
+     INSERT INTO card_state (student_id, card_id) SELECT $1, new_id FROM pair`,
+    [authorId, fromDeckId, toDeckId],
+  );
+}
+
 type Created = { created: boolean; deck: Deck };
 
 const CLIENT_ID_KEY = 'deck_author_id_client_id_key';
@@ -261,6 +284,32 @@ export function createDecksService(pool: Pool) {
           [actor.userId, input.subjectId, input.clientId, input.name, input.description ?? null, input.visibility],
         );
         await insertCards(client, actor.userId, rows[0].deck_id, input.cards);
+        return rows[0].deck_id;
+      }),
+
+    /** A private deck of the caller with the active cards of one they can see (RF-29). The original is only read. */
+    copy: (actor: Actor, sourceDeckId: number, clientId: string | null): Promise<Created> =>
+      createOnce(actor, clientId, sourceDeckId, async (client) => {
+        // Locked before looking: an edit that adds cards and makes the original private lands entirely before or after.
+        await client.query('SELECT 1 FROM deck WHERE deck_id = $1 FOR SHARE', [sourceDeckId]);
+        const { rows: source } = await client.query<{ is_hidden: boolean }>(
+          `${VISIBLE_DECKS}
+           SELECT d.is_hidden FROM deck d JOIN subject su USING (subject_id) JOIN area a USING (area_id)
+            WHERE d.deck_id = $2 AND a.institution_id = $3 AND d.deck_id IN (SELECT deck_id FROM visible_deck)`,
+          [actor.userId, sourceDeckId, actor.scope.institutionId],
+        );
+        if (!source[0]) throw deckNotVisible();
+        // Only its author still sees it: a copy would bring back what the moderation took down.
+        if (source[0].is_hidden) {
+          throw new ApiError(409, 'DECK_HIDDEN', 'Un administrador ocultó este mazo: no se puede copiar.');
+        }
+        const { rows } = await client.query<{ deck_id: number }>(
+          `INSERT INTO deck (author_id, subject_id, source_deck_id, client_id, name, description, visibility)
+           SELECT $1, subject_id, deck_id, $3, name, description, 'private' FROM deck WHERE deck_id = $2
+           RETURNING deck_id`,
+          [actor.userId, sourceDeckId, clientId],
+        );
+        await copyCards(client, actor.userId, sourceDeckId, rows[0].deck_id);
         return rows[0].deck_id;
       }),
 
