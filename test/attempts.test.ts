@@ -93,12 +93,29 @@ describe('grading', () => {
     const refused = await phone.push(t.luis, [
       answer({ selected_option_id: exam.questions[1].options[0].optionId }),
       answer({ question_id: other.questions[0].questionId }),
-      ...[inHours(-2), 'mañana', '2026-12-28T10:00:00+05:00'].map(end),
+      ...['mañana', '2026-12-28T10:00:00+05:00'].map(end),
     ]);
-    expect(refused.map((r) => r.reason)).toEqual([INVALID, NOT_FOUND, INVALID, INVALID, INVALID]);
+    expect(refused.map((r) => r.reason)).toEqual([INVALID, NOT_FOUND, INVALID, INVALID]);
     expect((await phone.push(t.carla, [first, end(inHours(0))])).map((r) => r.reason)).toEqual([NOT_FOUND, NOT_FOUND]);
     expect((await phone.push(t.carla, [start]))[0].reason).toBe('Ese intento ya se había registrado.');
     expect(await t.query('SELECT 1 FROM answer WHERE attempt_id = $1', [attemptId])).toEqual([]);
+  });
+});
+
+describe('a phone whose clock was set back during the attempt', () => {
+  it.each(['in two changes', 'in one'])('ends it when it started and gets its grade, sent %s', async (way) => {
+    const exam = await phone.publish(deck.deckId);
+    const attemptId = randomUUID();
+    const [startedAt, finishedAt] = [inHours(0), inHours(-26)];
+    const changes = attemptChanges(exam, { attemptId, startedAt, finishedAt, answers: answersOf(6, true, { 1: false }) });
+    if (way === 'in one') changes[0].payload.finished_at = changes.pop()!.payload.finished_at;
+    expect(new Set((await phone.push(t.luis, changes)).map((r) => r.status))).toEqual(new Set(['applied']));
+    const [attempt] = await phone.pulled(t.luis, exam.assessmentId);
+    expect(attempt).toMatchObject({ mastery_pct: 83.33, finished_at: attempt.started_at });
+    // Sent again, with the clock already right, it stays as it was.
+    const again = { table: 'attempt', op: 'update', recordId: attemptId, payload: { attempt_id: attemptId, finished_at: inHours(1) } };
+    expect((await phone.push(t.luis, [...changes, again])).map((r) => r.status)).toEqual([...changes, again].map(() => 'duplicate'));
+    expect(await phone.pulled(t.luis, exam.assessmentId)).toEqual([attempt]);
   });
 });
 
@@ -214,5 +231,29 @@ describe('what the student and the teacher see', () => {
     for (const res of await Promise.all(calls)) expect([res.status, res.body.error.code]).toEqual([409, 'ASSESSMENT_OPENED']);
     expect((await teacher('patch', exam.assessmentId, '', { opensAt: `${exam.opensAt}Z`, title: 'Igual' })).status).toBe(200);
     expect(await phone.present(t.luis, exam, { answers: answersOf(6, true) })).toBe('applied');
+  });
+
+  it('keeps the rules of the result once it opens, so an offline answer is graded with the ones the student saw', async () => {
+    const exam = await phone.publish(deck.deckId);
+    const offline = attemptChanges(exam, { startedAt: inHours(-1), answers: answersOf(5, true) }); // 83 % of 80 %
+    for (const rule of [{ minMastery: 90 }, { createsPlan: false }, { allowsRetake: false }, { updatesCards: false }]) {
+      const res = await teacher('patch', exam.assessmentId, '', { title: 'No', ...rule });
+      expect([res.status, res.body.error.code]).toEqual([409, 'ASSESSMENT_OPENED']);
+    }
+    // The form sends everything: what did not change is not a problem, and showing the grade does not change it.
+    const { minMastery, createsPlan, allowsRetake, updatesCards } = exam;
+    const form = { minMastery, createsPlan, allowsRetake, updatesCards, showGrade: true, closesAt: inHours(72) };
+    expect((await teacher('patch', exam.assessmentId, '', form)).body.assessment).toMatchObject({ title: exam.title, minMastery: 80, showGrade: true });
+    await phone.push(t.luis, offline);
+    const [attempt] = await phone.pulled(t.luis, exam.assessmentId);
+    expect(attempt).toMatchObject({ mastery_pct: 83.33, grade: 16.67 });
+    expect((await t.pull(t.luis)).reinforcement_plan.filter((p) => p.attempt_id === attempt.attempt_id)).toEqual([]);
+
+    // Closing and reopening it is not a way around, and before it opens everything can change.
+    await teacher('post', exam.assessmentId, 'close');
+    await teacher('post', exam.assessmentId, 'reopen', { closesAt: inHours(9) });
+    expect((await teacher('patch', exam.assessmentId, '', { minMastery: 90 })).status).toBe(409);
+    const later = await phone.publish(deck.deckId, { opensAt: inHours(1) });
+    expect((await teacher('patch', later.assessmentId, '', { minMastery: 90, createsPlan: false })).status).toBe(200);
   });
 });

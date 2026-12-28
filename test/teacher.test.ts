@@ -493,12 +493,17 @@ describe('join requests (screen 27, RF-64, RF-66, CU-37)', () => {
   it('approves one request: enrollment and membership active, reviewed_by, notification and audit', async () => {
     const w = await world();
     const s = await addStudent(w, 'pending');
+    await q(`UPDATE enrollment SET enrolled_at = '2026-10-01T08:00:00' WHERE student_id = $1`, [s.id]);
+    const { body: list } = await get(`${base(w)}/sections/${w.sectionId}/requests`, w.teacher);
+    expect(list.requests[0].requestedAt).toBe('2026-10-01T08:00:00');
     const res = await post(`${base(w)}/sections/${w.sectionId}/requests/decision`, w.teacher, {
       decision: 'approve',
       studentIds: [s.id],
     });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ decided: 1 });
+    // From now on it is the date the person got in; the audit row keeps the one of the request.
+    expect(await q(`SELECT 1 FROM enrollment WHERE student_id = $1 AND enrolled_at > LOCALTIMESTAMP - INTERVAL '1 minute'`, [s.id])).toHaveLength(1);
     const [enr] = await q(`SELECT status, reviewed_by FROM enrollment WHERE section_id = $1 AND student_id = $2`, [
       w.sectionId,
       s.id,
@@ -517,7 +522,7 @@ describe('join requests (screen 27, RF-64, RF-66, CU-37)', () => {
     ]);
     const audits = await auditRows('enrollment_approved', `${w.sectionId}-${s.id}`);
     expect(audits).toHaveLength(1);
-    expect(JSON.parse(audits[0].old_value!)).toEqual({ status: 'pending' });
+    expect(JSON.parse(audits[0].old_value!)).toEqual({ status: 'pending', requestedAt: '2026-10-01T08:00:00' });
     expect(JSON.parse(audits[0].new_value!)).toEqual({ status: 'active' });
   });
 

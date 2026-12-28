@@ -60,20 +60,22 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
 
 export const isRetake = (payload: Payload) => payload.attempt_number === 2;
 
-/** Ends the attempt, or only records the extra time while it goes on. Once finished nothing changes it. */
+/**
+ * Ends the attempt, or only records the extra time while it goes on. Once finished nothing changes it. An end before the
+ * start means the clock of the phone was set back meanwhile: the attempt ends when it started, so it is still graded.
+ */
 export async function updateAttempt(client: PoolClient, payload: Payload, userId: number): Promise<Status> {
   const finishedAt = payload.finished_at ?? null;
   if (finishedAt !== null) assertDate(finishedAt);
-  const { rows } = await client.query<{ finished: boolean; ordered: boolean }>(
-    `SELECT finished_at IS NOT NULL AS finished, COALESCE($3::timestamp >= started_at, TRUE) AS ordered
-       FROM attempt WHERE attempt_id = $1 AND student_id = $2`,
-    [payload.attempt_id, userId, finishedAt],
+  const { rows } = await client.query<{ finished: boolean }>(
+    'SELECT finished_at IS NOT NULL AS finished FROM attempt WHERE attempt_id = $1 AND student_id = $2',
+    [payload.attempt_id, userId],
   );
   if (!rows[0]) return reject(REASONS.notFound);
   if (rows[0].finished) return 'duplicate';
-  if (!rows[0].ordered) reject(REASONS.invalid);
   await client.query(
-    'UPDATE attempt SET finished_at = $2, extra_time_sec = COALESCE($3, extra_time_sec) WHERE attempt_id = $1',
+    `UPDATE attempt SET finished_at = CASE WHEN $2::timestamp < started_at THEN started_at ELSE $2::timestamp END,
+            extra_time_sec = COALESCE($3, extra_time_sec) WHERE attempt_id = $1`,
     [payload.attempt_id, finishedAt, payload.extra_time_sec ?? null],
   );
   return 'applied';

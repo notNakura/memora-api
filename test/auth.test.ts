@@ -424,6 +424,8 @@ describe('PUT /me/profile (paso 3)', () => {
 
   it('activates the invited memberships and enrollments of a claimed roster account (CU-01 paso 9)', async () => {
     // Daniela (user 9) is preloaded with an invited membership in UNERG and an invited enrollment in section 1.
+    const invitedAt = '2026-10-01T08:00:00';
+    await ctx.pool.query('UPDATE enrollment SET enrolled_at = $1 WHERE student_id = 9', [invitedAt]);
     const reg = await register('daniela.suarez@gmail.com');
     const verified = await verify(reg.body.accessToken, ctx.mail.lastCode('daniela.suarez@gmail.com'));
     expect(verified.body.user).toMatchObject({
@@ -456,8 +458,8 @@ describe('PUT /me/profile (paso 3)', () => {
     });
     const membership = await ctx.pool.query('SELECT status FROM membership WHERE user_id = 9');
     expect(membership.rows).toEqual([{ status: 'active' }]);
-    const enrollment = await ctx.pool.query('SELECT status FROM enrollment WHERE student_id = 9');
-    expect(enrollment.rows).toEqual([{ status: 'active' }]);
+    const enrollment = await ctx.pool.query('SELECT status, enrolled_at > $1::timestamp AS moved FROM enrollment WHERE student_id = 9', [invitedAt]);
+    expect(enrollment.rows).toEqual([{ status: 'active', moved: true }]); // enrolled_at: when she got in, not when she was invited
   });
 
   it('leaves an enrollment invited when its section is full and still activates the rest', async () => {

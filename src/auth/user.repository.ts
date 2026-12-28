@@ -178,9 +178,10 @@ export function createUserRepository(pool: Pool) {
       return rows.map((r) => r.section_id);
     },
 
+    /** enrolled_at is when the person got in, so it moves when a request or an invitation becomes active. */
     async activateEnrollment(client: PoolClient, id: number, sectionId: number): Promise<void> {
       await client.query(
-        `UPDATE enrollment SET status = 'active' WHERE student_id = $1 AND section_id = $2 AND status = 'invited'`,
+        `UPDATE enrollment SET status = 'active', enrolled_at = LOCALTIMESTAMP WHERE student_id = $1 AND section_id = $2 AND status = 'invited'`,
         [id, sectionId],
       );
     },

@@ -1,4 +1,5 @@
 // Offline sync (docs/07_sincronizacion.md): GET /sync/pull and POST /sync/push.
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTokenService } from '../src/auth/tokens.js';
@@ -218,6 +219,34 @@ describe('POST /sync/push', () => {
     expect(res.body.results[2]).toEqual({ id: 12, status: 'applied' });
     const { rows } = await ctx.pool.query(`SELECT status FROM institution WHERE institution_id = 1`);
     expect(rows[0].status).toBe('active');
+  });
+
+  // JSON can carry an object whose toString is not a function: reading it as text throws.
+  it.each([
+    ['review_log', ['review_id', 'student_id', 'card_id', 'occurred_at']],
+    ['challenge', ['student_id', 'started_at']],
+    ['challenge_card', ['card_id']],
+    ['attempt', ['student_id', 'started_at', 'finished_at']],
+    ['card_state', ['student_id', 'card_id', 'last_review_at', 'stability']],
+    ['streak', ['student_id', 'last_activity_date']],
+    ['error_report', ['reporter_id', 'card_id', 'description']],
+    ['deck_subscription', ['student_id', 'deck_id', 'exam_date']],
+  ])('refuses only the change of %s that carries an object instead of a value', async (table, columns) => {
+    const { payload } = review(randomUUID(), '2026-11-20T10:07:00');
+    const valid = { ...payload, attempt_id: undefined, last_review_at: '2026-11-20T10:07:00', stability: 2 };
+    const objects: unknown[] = [{ toString: 1, valueOf: 1 }, {}, ['2026-11-20T10:07:00']];
+    const broken = columns.flatMap((column) => objects.map((value) => ({ table, op: 'insert', recordId: 'x', payload: { ...valid, [column]: value } })));
+    const good = review(randomUUID(), '2026-11-20T10:08:00');
+    const res = await push(ctx, luis, [...broken, good].map((c, id) => ({ ...c, id })));
+    expect(res.status).toBe(200);
+    const invalid = { status: 'rejected', reason: 'Los datos de este cambio no son válidos.' };
+    expect(res.body.results).toEqual([...broken.map((_, id) => ({ id, ...invalid })), { id: broken.length, status: 'applied' }]);
+  });
+
+  it('refuses only the change whose text does not fit', async () => {
+    const report = { table: 'error_report', op: 'insert', recordId: '-1', payload: { card_id: 1, reason: 'confusing', description: 'x'.repeat(501) } };
+    const res = await push(ctx, luis, [{ ...report, id: 1 }, { ...review(randomUUID(), '2026-11-20T10:09:00'), id: 2 }]);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(['rejected', 'applied']);
   });
 
   it("rejects a change that carries another person's id", async () => {
