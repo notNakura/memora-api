@@ -125,6 +125,8 @@ export async function addAttempt(client: PoolClient, payload: Payload, userId: n
  */
 export async function addAnswer(client: PoolClient, payload: Payload, userId: number): Promise<Status> {
   const optionId = payload.selected_option_id ?? null;
+  // An edit that is moving the question to a copy of its card (keepAskedCards) ends first, or waits for this answer.
+  await client.query('SELECT 1 FROM question WHERE question_id = $1 FOR KEY SHARE', [payload.question_id]);
   const { rows } = await client.query<{ graded: boolean; answered: boolean; asked: boolean; option_id: number | null; is_correct: boolean | null }>(
     `SELECT t.mastery_pct IS NOT NULL AS graded, a.attempt_id IS NOT NULL AS answered, q.question_id IS NOT NULL AS asked,
             o.option_id, o.is_correct

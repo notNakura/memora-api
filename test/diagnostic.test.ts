@@ -195,6 +195,31 @@ describe('an edit of the deck', () => {
     expect(await phone.pulled(t.luis, old.assessmentId)).toEqual(attempt);
   });
 
+  it('lets the author take the options away from a card somebody already answered, whose answers stay as they were', async () => {
+    const deck = await t.createDeck([7]);
+    const sample = (await received(t.luis, deck.deckId))!;
+    expect(await phone.present(t.luis, sample, { answers: answersOf(7, true, { 2: false, 4: null }) })).toBe('applied');
+    const answers = () =>
+      t.query(
+        `SELECT q.position, o.text, o.is_correct, o.card_id = q.card_id AS "ofItsCard" FROM answer a JOIN question q USING (question_id)
+           LEFT JOIN card_option o ON o.option_id = a.selected_option_id WHERE q.assessment_id = $1 ORDER BY q.position`,
+        [sample.assessmentId],
+      );
+    const before = await answers();
+    expect(before.map((a) => a.is_correct)).toEqual([true, false, true, null, true, true, true]);
+    const inputs = sample.questions.map((q: Row) => inputOf(deck.cards.find((c: Row) => c.cardId === q.cardId)));
+    const bare = (card: Row, changes: object) => ({ ...card, options: [], ...changes });
+    await edit(deck.deckId, {
+      cards: [
+        bare(inputs[0], { type: 'ordering', back: 'Uno|Dos' }), // answered right
+        bare(inputs[1], { type: 'ordering', back: 'Uno|Dos' }), // answered wrong
+        bare(inputs[2], { back: 'x'.repeat(300) }), // too long to be an option
+      ],
+    });
+    expect(await answers()).toEqual(before);
+    expect(await phone.pulled(t.luis, sample.assessmentId)).toMatchObject([{ mastery_pct: 71.43 }]);
+  });
+
   it('keeps the sample when its cards did not change, and takes it away with too few cards', async () => {
     const deck = await t.createDeck([5]);
     const before = (await received(t.luis, deck.deckId))!;

@@ -61,10 +61,17 @@ export async function keepAskedCards(
     const newValue: { cardId: number; options?: Record<string, number> } = { cardId };
     if (asked.has(cardId)) await client.query('UPDATE card_option SET card_id = $2 WHERE card_id = $1', [cardId, copyId]);
     else newValue.options = await copyOptions(client, cardId, copyId);
-    await client.query('UPDATE question SET card_id = $2 WHERE question_id = ANY($1)', [
-      rows.filter((r) => r.card_id === cardId).map((r) => r.question_id),
-      copyId,
-    ]);
+    const questionIds = rows.filter((r) => r.card_id === cardId).map((r) => r.question_id);
+    // It waits for the answers being saved (addAnswer), and the next statement sees them.
+    await client.query('UPDATE question SET card_id = $2 WHERE question_id = ANY($1)', [questionIds, copyId]);
+    if (newValue.options) {
+      // What was already answered goes with its question: the edit may delete options of the card.
+      await client.query(
+        `UPDATE answer a SET selected_option_id = o.value::int FROM jsonb_each_text($2) o
+          WHERE a.question_id = ANY($1) AND a.selected_option_id = o.key::int`,
+        [questionIds, JSON.stringify(newValue.options)],
+      );
+    }
     await audit(client, { ...actor, action: 'card_kept', tableName: 'card', recordId: copyId, newValue });
   }
   return asked;
