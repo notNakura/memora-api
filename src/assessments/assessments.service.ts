@@ -1,18 +1,38 @@
-// The teacher's assessments (CU-12, RF-18): a draft with one question per card of a deck assigned to the section.
+// The teacher's assessments (CU-12, CU-25, RF-18, RF-41): one question per card of a deck assigned to the section.
 import { randomInt } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { completeDeckOptions, isAnswerable } from '../decks/options.js';
 import { ApiError } from '../http/errors.js';
 import { type Actor, teacherSection } from '../teacher/teacher.service.js';
-import { type Assessment, loadAssessment, lockAssessment, lockAssignedDeck } from './access.js';
-import { type AssessmentPatch, CLOSES_BEFORE_OPENING, closesAfterOpening, type NewAssessment } from './validation.js';
+import { type Assessment, type AssessmentSummary, loadAssessment, lockAssessment, lockAssignedDeck, SUMMARY } from './access.js';
+import {
+  type AssessmentPatch,
+  CLOSE_IN_THE_PAST,
+  CLOSES_BEFORE_OPENING,
+  closesAfterOpening,
+  isPast,
+  type NewAssessment,
+  timeOf,
+} from './validation.js';
 
 export const invalid = (field: string, message: string) =>
   new ApiError(400, 'VALIDATION', 'Revisa los datos marcados.', { [field]: message });
 export const notDraft = () => new ApiError(409, 'ASSESSMENT_NOT_DRAFT', 'Esta evaluación ya se publicó. Actualiza la lista.');
 export const deckNotAssigned = () =>
   new ApiError(409, 'DECK_NOT_ASSIGNED', 'El mazo de esta evaluación ya no está asignado a la sección.');
+
+/** A closed assessment is reopened before it is edited, so the audit log tells it. */
+export function assertNotClosed({ phase }: AssessmentSummary) {
+  if (phase === 'closed') throw new ApiError(409, 'ASSESSMENT_CLOSED', 'Esta evaluación ya cerró. Reábrela para cambiarla.');
+}
+export const hasAttempts = () =>
+  new ApiError(
+    409,
+    'ASSESSMENT_HAS_ATTEMPTS',
+    'Ya hay estudiantes que la presentaron: no se pueden cambiar las preguntas, el dominio mínimo ni los efectos.',
+  );
 
 /** API field -> column. */
 const COLUMNS = {
@@ -28,6 +48,8 @@ const COLUMNS = {
   showGrade: 'show_grade',
 } as const satisfies Record<keyof AssessmentPatch, string>;
 type Field = keyof typeof COLUMNS;
+/** What decides the result of an attempt: it is the same for everyone. */
+const RESULT_FIELDS: Field[] = ['minMastery', 'updatesCards', 'createsPlan', 'allowsRetake', 'showGrade'];
 
 /** Columns and values of the fields that were sent. */
 function columnsOf(input: AssessmentPatch) {
@@ -36,6 +58,24 @@ function columnsOf(input: AssessmentPatch) {
     columns: sent.map((f) => COLUMNS[f]),
     values: sent.map((f) => (f === 'minMastery' ? input.minMastery! / 100 : input[f])),
   };
+}
+
+/** The sent fields that really change, with their value before and after. */
+function changesOf(before: AssessmentSummary, patch: AssessmentPatch) {
+  const isDate = (f: Field) => f === 'opensAt' || f === 'closesAt';
+  const value = (f: Field, v: unknown) => (isDate(f) && typeof v === 'string' ? timeOf(v) : v);
+  const changed = (Object.keys(COLUMNS) as Field[]).filter(
+    (f) => patch[f] !== undefined && value(f, patch[f]) !== value(f, before[f]),
+  );
+  const pick = (from: AssessmentPatch) => Object.fromEntries(changed.map((f) => [f, from[f]]));
+  return { changed, oldValue: pick(before), newValue: pick(patch) };
+}
+
+/** The students already have its dates: they cannot be missing, nor close it behind their back. */
+function assertPublishedDates(changed: Field[], { opensAt, closesAt }: AssessmentPatch) {
+  if (opensAt === null) throw invalid('opensAt', 'Fija la fecha de apertura.');
+  if (closesAt === null) throw invalid('closesAt', 'Fija la fecha de cierre.');
+  if (changed.includes('closesAt') && isPast(closesAt!)) throw invalid('closesAt', CLOSE_IN_THE_PAST);
 }
 
 function shuffle<T>(list: T[]): T[] {
@@ -86,6 +126,16 @@ export type Created = { assessment: Assessment; adjusted: { requested: number; c
 
 export function createAssessmentsService(pool: Pool) {
   return {
+    /** Newest first. Of every section of the teacher, or of one. */
+    async list(actor: Actor, sectionId?: number): Promise<AssessmentSummary[]> {
+      if (sectionId) await teacherSection(pool, actor.institutionId, actor.userId, sectionId);
+      const { rows } = await pool.query<AssessmentSummary>(
+        `${SUMMARY} AND ($3::int IS NULL OR a.section_id = $3) ORDER BY a.assessment_id DESC`,
+        [actor.userId, actor.institutionId, sectionId ?? null],
+      );
+      return rows;
+    },
+
     detail: (actor: Actor, assessmentId: number) => loadAssessment(pool, actor, assessmentId),
 
     create: (actor: Actor, { sectionId, deckId, questionCount, ...form }: NewAssessment): Promise<Created> =>
@@ -116,13 +166,27 @@ export function createAssessmentsService(pool: Pool) {
     update: (actor: Actor, assessmentId: number, patch: AssessmentPatch): Promise<Assessment> =>
       withTransaction(pool, async (client) => {
         const before = await lockAssessment(client, actor, assessmentId);
-        if (before.status !== 'draft') throw notDraft();
+        assertNotClosed(before);
+        const { changed, oldValue, newValue } = changesOf(before, patch);
+        if (before.hasAttempts && changed.some((f) => RESULT_FIELDS.includes(f))) throw hasAttempts();
+        if (before.status === 'published') assertPublishedDates(changed, patch);
         if (!closesAfterOpening({ ...before, ...patch })) throw invalid('closesAt', CLOSES_BEFORE_OPENING);
         const { columns, values } = columnsOf(patch);
         await client.query(
           `UPDATE assessment SET ${columns.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE assessment_id = $1`,
           [assessmentId, ...values],
         );
+        if (before.status === 'published' && changed.length) {
+          await audit(client, {
+            userId: actor.userId,
+            institutionId: actor.institutionId,
+            action: 'assessment_updated',
+            tableName: 'assessment',
+            recordId: assessmentId,
+            oldValue,
+            newValue,
+          });
+        }
         return loadAssessment(client, actor, assessmentId);
       }),
 

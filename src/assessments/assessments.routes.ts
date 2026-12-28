@@ -1,4 +1,4 @@
-// Assessment routes of the teacher (screens 30 and 31, CU-12). The active institution travels in the path and the
+// Assessment routes of the teacher (screens 30 and 31, CU-12, CU-25). The active institution travels in the path and the
 // service checks "teacher of this section".
 import { type Request, Router } from 'express';
 import type { Pool } from 'pg';
@@ -8,13 +8,16 @@ import type { AuthService } from '../auth/auth.service.js';
 import { parseBody } from '../auth/validation.js';
 import { createScoping } from '../scoping/index.js';
 import { createAssessmentsService } from './assessments.service.js';
+import { createLifecycleService } from './lifecycle.service.js';
 import { createQuestionsService } from './questions.service.js';
 import {
   addQuestionsSchema,
   createAssessmentSchema,
   id,
+  listQuery,
   orderSchema,
   promptSchema,
+  reopenSchema,
   updateAssessmentSchema,
 } from './validation.js';
 
@@ -31,6 +34,7 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
   const router = Router();
   const scoping = createScoping(pool);
   const assessments = createAssessmentsService(pool);
+  const lifecycle = createLifecycleService(pool);
   const questions = createQuestionsService(pool);
   router.use(
     PATH,
@@ -38,6 +42,11 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
     scoping.requireInstitution({ param: 'institutionId' }),
     scoping.requireRole('teacher'),
   );
+
+  router.get(PATH, async (req, res) => {
+    const { sectionId } = parseBody(listQuery, req.query);
+    res.json({ assessments: await assessments.list(actorOf(req), sectionId) });
+  });
 
   router.post(PATH, async (req, res) => {
     res.status(201).json(await assessments.create(actorOf(req), parseBody(createAssessmentSchema, req.body)));
@@ -55,6 +64,19 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
   router.delete(ONE, async (req, res) => {
     await assessments.remove(actorOf(req), idOf(req));
     res.status(204).end();
+  });
+
+  router.post(`${ONE}/publish`, async (req, res) => {
+    res.json({ assessment: await lifecycle.publish(actorOf(req), idOf(req)) });
+  });
+
+  router.post(`${ONE}/close`, async (req, res) => {
+    res.json({ assessment: await lifecycle.close(actorOf(req), idOf(req)) });
+  });
+
+  router.post(`${ONE}/reopen`, async (req, res) => {
+    const { closesAt } = parseBody(reopenSchema, req.body);
+    res.json({ assessment: await lifecycle.reopen(actorOf(req), idOf(req), closesAt) });
   });
 
   router.get(`${ONE}/available-cards`, async (req, res) => {

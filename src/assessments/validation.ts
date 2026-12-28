@@ -19,6 +19,8 @@ export const moment = z.iso
 
 /** Milliseconds of a date as it is stored, to compare one that arrives with one already saved. */
 export const timeOf = (stored: string) => Date.parse(`${stored}Z`);
+export const isPast = (stored: string) => timeOf(stored) <= Date.now();
+export const CLOSE_IN_THE_PAST = 'La fecha de cierre ya pasó: elige una posterior.';
 export const CLOSES_BEFORE_OPENING = 'El cierre debe ser posterior a la apertura.';
 export const closesAfterOpening = (v: { opensAt?: string | null; closesAt?: string | null }) =>
   !v.opensAt || !v.closesAt || timeOf(v.closesAt) > timeOf(v.opensAt);
@@ -66,6 +68,9 @@ export const updateAssessmentSchema = z
   .object(fields)
   .partial()
   .refine((v) => Object.values(v).some((x) => x !== undefined), 'No hay cambios que guardar.');
+
+export const reopenSchema = z.object({ closesAt: moment });
+export const listQuery = z.object({ sectionId: id('La sección no es válida.').optional() });
 
 const idList = (message: string) =>
   z

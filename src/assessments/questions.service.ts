@@ -1,5 +1,7 @@
-// Review of the questions (screen 31, CU-12 step 8, RF-40). The card is never touched: the wording belongs to the question.
+// Review of the questions (screen 31, CU-12 step 8, RF-40), also once published while nobody has started it. The card is
+// never touched: the wording belongs to the question.
 import type { Pool, PoolClient } from 'pg';
+import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { completeDeckOptions, isAnswerable } from '../decks/options.js';
 import { ApiError } from '../http/errors.js';
@@ -13,7 +15,7 @@ import {
   lockAssessment,
   lockAssignedDeck,
 } from './access.js';
-import { deckNotAssigned, insertQuestions, invalid, notDraft } from './assessments.service.js';
+import { assertNotClosed, deckNotAssigned, hasAttempts, insertQuestions, invalid } from './assessments.service.js';
 import { MAX_QUESTIONS } from './validation.js';
 
 export type AvailableCard = { cardId: number; unitId: number | null; front: string; back: string };
@@ -45,19 +47,33 @@ async function renumber(client: PoolClient, assessmentId: number, order: number[
   );
 }
 
+/** What the audit log keeps when the assessment is already published. */
+type Change = { oldValue?: object; newValue?: object };
+
 export function createQuestionsService(pool: Pool) {
   /** Runs `change` over a locked assessment whose questions can still change, and returns how it ends up. */
   const edit = (
     actor: Actor,
     assessmentId: number,
-    change: (client: PoolClient, assessment: AssessmentSummary) => Promise<void>,
+    change: (client: PoolClient, assessment: AssessmentSummary) => Promise<Change>,
     prepare?: (client: PoolClient) => Promise<void>,
   ): Promise<Assessment> =>
     withTransaction(pool, async (client) => {
       await prepare?.(client);
       const assessment = await lockAssessment(client, actor, assessmentId);
-      if (assessment.status !== 'draft') throw notDraft();
-      await change(client, assessment);
+      assertNotClosed(assessment);
+      if (assessment.hasAttempts) throw hasAttempts();
+      const values = await change(client, assessment);
+      if (assessment.status === 'published') {
+        await audit(client, {
+          userId: actor.userId,
+          institutionId: actor.institutionId,
+          action: 'assessment_questions_changed',
+          tableName: 'assessment',
+          recordId: assessmentId,
+          ...values,
+        });
+      }
       return loadAssessment(client, actor, assessmentId);
     });
 
@@ -85,6 +101,7 @@ export function createQuestionsService(pool: Pool) {
             throw invalid('cardIds', message);
           }
           await insertQuestions(client, assessmentId, cardIds, questionCount);
+          return { newValue: { addedCardIds: cardIds } };
         },
         // The deck is locked before the assessment, as everywhere.
         async (client) => {
@@ -97,32 +114,41 @@ export function createQuestionsService(pool: Pool) {
     /** `prompt` null, or the same text of the card, goes back to the wording of the card. */
     rewrite: (actor: Actor, assessmentId: number, questionId: number, prompt: string | null) =>
       edit(actor, assessmentId, async (client) => {
-        const { rowCount } = await client.query(
-          `UPDATE question q SET prompt_override = NULLIF($3::text, c.front) FROM card c
-            WHERE q.question_id = $1 AND q.assessment_id = $2 AND c.card_id = q.card_id`,
+        const { rows } = await client.query<{ before: string | null; after: string | null }>(
+          `UPDATE question q SET prompt_override = NULLIF($3::text, c.front)
+             FROM question old JOIN card c ON c.card_id = old.card_id
+            WHERE old.question_id = $1 AND old.assessment_id = $2 AND q.question_id = old.question_id
+           RETURNING old.prompt_override AS before, q.prompt_override AS after`,
           [questionId, assessmentId, prompt],
         );
-        if (!rowCount) throw questionNotFound();
+        if (!rows[0]) throw questionNotFound();
+        return { oldValue: { questionId, prompt: rows[0].before }, newValue: { questionId, prompt: rows[0].after } };
       }),
 
     remove: (actor: Actor, assessmentId: number, questionId: number) =>
-      edit(actor, assessmentId, async (client) => {
-        const { rowCount } = await client.query('DELETE FROM question WHERE question_id = $1 AND assessment_id = $2', [
-          questionId,
-          assessmentId,
-        ]);
-        if (!rowCount) throw questionNotFound();
-        await renumber(client, assessmentId, await questionIds(client, assessmentId));
+      edit(actor, assessmentId, async (client, { status }) => {
+        const { rows } = await client.query<{ card_id: number }>(
+          'DELETE FROM question WHERE question_id = $1 AND assessment_id = $2 RETURNING card_id',
+          [questionId, assessmentId],
+        );
+        if (!rows[0]) throw questionNotFound();
+        const left = await questionIds(client, assessmentId);
+        if (!left.length && status === 'published') {
+          throw new ApiError(409, 'LAST_QUESTION', 'Una evaluación publicada necesita al menos una pregunta.');
+        }
+        await renumber(client, assessmentId, left);
+        return { oldValue: { removedCardId: rows[0].card_id } };
       }),
 
     /** `order` has every question once. */
     reorder: (actor: Actor, assessmentId: number, order: number[]) =>
       edit(actor, assessmentId, async (client) => {
-        const current = new Set(await questionIds(client, assessmentId));
-        if (order.length !== current.size || !order.every((id) => current.has(id))) {
+        const current = await questionIds(client, assessmentId);
+        if (order.length !== current.length || !order.every((id) => current.includes(id))) {
           throw invalid('questionIds', 'Las preguntas cambiaron mientras las ordenabas. Actualiza la lista.');
         }
         await renumber(client, assessmentId, order);
+        return { oldValue: { questionIds: current }, newValue: { questionIds: order } };
       }),
   };
 }
