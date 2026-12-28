@@ -67,7 +67,7 @@ export type Session = TokenPair & { user: PublicUser };
 const invalidCredentials = () =>
   new ApiError(401, 'INVALID_CREDENTIALS', 'El correo o la contraseña no son correctos.');
 const accountDisabled = () =>
-  new ApiError(403, 'ACCOUNT_DISABLED', 'Tu cuenta está desactivada. Escribe al administrador de tu universidad.');
+  new ApiError(403, 'ACCOUNT_DISABLED', 'Tu cuenta está desactivada. Escribe a soporte@memora.app.');
 const sessionExpired = () => new ApiError(401, 'SESSION_EXPIRED', 'Tu sesión terminó. Inicia sesión de nuevo.');
 const emailTaken = () =>
   new ApiError(409, 'EMAIL_TAKEN', 'Ya existe una cuenta con este correo. Inicia sesión o recupera tu contraseña.', {

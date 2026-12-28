@@ -110,6 +110,31 @@ El servidor responde a la aplicación sin esperar al correo, para que ni la resp
 existe. Si el envío falla queda en el registro, por ejemplo `Email not sent (verification code, user 12): EAUTH 535`
 (usuario o contraseña del correo incorrectos), y la persona puede pedir otro código al minuto.
 
+## Suspender una institución o bloquear una cuenta
+
+Es una herramienta interna del equipo de Memora contra el abuso (CU-36). Se usa en la línea de comandos del servidor, con la
+misma configuración de la API; no tiene rutas HTTP ni pantalla. Solo muestra datos generales, nunca mazos, notas ni progreso.
+
+```bash
+npm run build                                   # una vez, después de actualizar el código
+npm run plataforma -- instituciones             # todas; con un texto, las que lo tienen en el nombre
+npm run plataforma -- suspender 12 --motivo "Contenido ofensivo" --por equipo@ejemplo.com
+npm run plataforma -- reactivar 12 --motivo "Lo corrigieron" --por equipo@ejemplo.com
+npm run plataforma -- bloquear persona@ejemplo.com --motivo "Acoso" --por equipo@ejemplo.com
+npm run plataforma -- desbloquear persona@ejemplo.com --motivo "Fue un error" --por equipo@ejemplo.com
+```
+
+- `instituciones` muestra el número, el nombre, el tipo, el estado, la fecha de registro y cuántos miembros y administradores
+  tiene. Ese número es el que piden `suspender` y `reactivar`.
+- `--por` es el correo de quien hace el cambio. Su cuenta debe tener `is_platform_admin`, que solo se da en la base de datos.
+  No pide contraseña: quien puede ejecutar la herramienta ya tiene acceso al servidor.
+- Antes de cambiar muestra a quién afecta y pide escribir «si». En un script se confirma con `--confirmar`.
+- Una institución suspendida queda en solo lectura. Sus administradores reciben un aviso al suspenderla y al reactivarla. El
+  aviso no dice el motivo, que puede nombrar a quien denunció.
+- Una cuenta bloqueada pierde el acceso en su siguiente petición, aunque tenga la sesión abierta.
+- Cada cambio queda en `audit_log` con su motivo y quién lo hizo, sin institución, así que no sale en la bitácora que ven los
+  administradores. Repetir una orden no cambia nada ni duplica avisos o registros.
+
 ## Pruebas
 
 ```bash
