@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
+import { closeCardReports } from '../reports/notices.js';
 import type { InstitutionScope } from '../scoping/index.js';
 import { keepAskedCards } from './asked-cards.js';
 import { visibilityChanged } from './endorsements.js';
@@ -165,6 +166,7 @@ function withOptions(deck: Deck, { cards, deletedCardIds }: DeckPatch): CardInpu
   return edited.map((c) => ({ ...c, options: complete.get(c) ?? c.options }));
 }
 
+/** Returns the cards whose question or answers changed. */
 async function updateCards(client: PoolClient, { userId, scope }: Actor, deck: Deck, cards: CardInput[]) {
   const current = new Map(deck.cards.map((c) => [c.cardId, c]));
   const rewritten = cards.flatMap((card) => {
@@ -184,6 +186,14 @@ async function updateCards(client: PoolClient, { userId, scope }: Actor, deck: D
     );
     await replaceOptions(client, index, asked.has(card.cardId) ? { ...before, options: [] } : before, card.options);
   }
+  return rewritten;
+}
+
+/** The author changed it: a card that only got its missing options completed is not a correction of what was reported. */
+function isCorrected(deck: Deck, patch: DeckPatch, cardId: number) {
+  const before = deck.cards.find((c) => c.cardId === cardId)!;
+  const sent = patch.cards.find((c) => c.cardId === cardId)!;
+  return contentOf({ ...before, unitId: sent.unitId }) !== contentOf(sent);
 }
 
 async function deactivateCards(client: PoolClient, { userId, scope }: Actor, deckId: number, cardIds: number[]) {
@@ -365,9 +375,15 @@ export function createDecksService(pool: Pool) {
         );
         await visibilityChanged(client, deckId, deck.visibility, visibility);
         const cards = withOptions(deck, patch);
-        await updateCards(client, actor, deck, cards);
+        const rewritten = await updateCards(client, actor, deck, cards);
+        const closing = { status: 'fixed', reviewerId: actor.userId, by: 'author' } as const;
+        const corrected = rewritten.filter((id) => isCorrected(deck, patch, id));
+        await closeCardReports(client, corrected, { ...closing, resolution: 'Se corrigió la tarjeta.' });
         await insertCards(client, actor.userId, deckId, cards.filter((c) => c.cardId === undefined));
-        if (patch.deletedCardIds.length) await deactivateCards(client, actor, deckId, patch.deletedCardIds);
+        if (patch.deletedCardIds.length) {
+          await deactivateCards(client, actor, deckId, patch.deletedCardIds);
+          await closeCardReports(client, patch.deletedCardIds, { ...closing, resolution: 'La tarjeta se eliminó del mazo.' });
+        }
         await completeDeckOptions(client, deckId); // the cards that were not sent
         return loadDeck(client, deckId);
       }),
@@ -377,6 +393,14 @@ export function createDecksService(pool: Pool) {
         const deck = await lockOwnDeck(client, actor, deckId);
         await assertNotAssigned(client, deckId, 'eliminarse');
         await client.query('UPDATE deck SET is_deleted = TRUE, updated_at = LOCALTIMESTAMP WHERE deck_id = $1', [deckId]);
+        // Also the cards hidden by the moderation, which loadDeck leaves out.
+        const { rows } = await client.query<{ card_id: number }>('SELECT card_id FROM card WHERE deck_id = $1', [deckId]);
+        await closeCardReports(client, rows.map((r) => r.card_id), {
+          status: 'fixed',
+          reviewerId: actor.userId,
+          by: 'author',
+          resolution: 'Su autor eliminó el mazo.',
+        });
         await audit(client, {
           userId: actor.userId,
           institutionId: actor.scope.institutionId,

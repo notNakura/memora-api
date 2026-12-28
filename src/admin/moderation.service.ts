@@ -5,6 +5,7 @@ import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { isAskedCopy } from '../decks/asked-cards.js';
 import { ApiError } from '../http/errors.js';
+import { closeCardReports } from '../reports/notices.js';
 import type { InstitutionScope } from '../scoping/index.js';
 import { localDateOf } from '../sync/local-day.js';
 import { PERSON_NAME } from './shared.js';
@@ -68,12 +69,11 @@ async function closeReports(
   reviewerId: number,
   resolution: string,
 ) {
-  await client.query(
-    `UPDATE error_report r SET status = $3, reviewer_id = $4, resolved_at = LOCALTIMESTAMP, resolution = $5
-      WHERE r.status = 'open' AND r.reason = 'inappropriate'
-        AND r.card_id IN (SELECT c.card_id FROM card c WHERE ($1::int IS NULL OR c.deck_id = $1) AND ($2::int IS NULL OR c.card_id = $2))`,
-    [where.deckId ?? null, where.cardId ?? null, status, reviewerId, resolution],
+  const { rows } = await client.query<{ card_id: number }>(
+    'SELECT card_id FROM card WHERE ($1::int IS NULL OR deck_id = $1) AND ($2::int IS NULL OR card_id = $2)',
+    [where.deckId ?? null, where.cardId ?? null],
   );
+  await closeCardReports(client, rows.map((r) => r.card_id), { status, reviewerId, resolution, by: 'admin' });
 }
 
 export function createModerationService(pool: Pool) {
