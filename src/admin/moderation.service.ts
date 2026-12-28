@@ -59,8 +59,11 @@ const cardNotFound = () => new ApiError(404, 'CARD_NOT_FOUND', 'No encontramos e
 /** Decks of the institution: deck -> subject -> area -> institution. */
 const DECK_IN_INSTITUTION = `JOIN subject su ON su.subject_id = d.subject_id JOIN area ar ON ar.area_id = su.area_id`;
 
+/** Not an image card whose author deleted it and whose image is gone (images/usage.ts): there is nothing to judge nor restore. */
+const HAS_CONTENT = `(c.type <> 'image_occlusion' OR c.image_id IS NOT NULL)`;
+
 /** SQL condition over card `c` and deck `d`: the card is in the moderation list, reported or hidden after a report. */
-const IN_MODERATION = `NOT d.is_deleted AND d.visibility <> 'private' AND NOT ${isAskedCopy('c')}
+const IN_MODERATION = `NOT d.is_deleted AND d.visibility <> 'private' AND NOT ${isAskedCopy('c')} AND ${HAS_CONTENT}
   AND EXISTS (SELECT 1 FROM error_report r WHERE r.card_id = c.card_id AND r.reason = 'inappropriate'
                 AND (r.status = 'open' OR NOT c.is_active))`;
 
@@ -105,8 +108,7 @@ export function createModerationService(pool: Pool) {
   }
 
   /**
-   * Not the copy a question keeps of a corrected card: restoring it would put the old version back in the deck. Nor an
-   * image card whose author deleted it and whose image is gone (images/usage.ts).
+   * Not the copy a question keeps of a corrected card: restoring it would put the old version back in the deck.
    */
   async function lockCard(client: PoolClient, institutionId: number, cardId: number) {
     // The deck first, like every edit of its cards.
@@ -114,7 +116,7 @@ export function createModerationService(pool: Pool) {
     const { rows } = await client.query<{ deck_id: number; is_active: boolean }>(
       `SELECT c.deck_id, c.is_active FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
         WHERE c.card_id = $1 AND ar.institution_id = $2 AND NOT d.is_deleted AND d.visibility <> 'private'
-          AND NOT ${isAskedCopy('c')} AND (c.type <> 'image_occlusion' OR c.image_id IS NOT NULL)
+          AND NOT ${isAskedCopy('c')} AND ${HAS_CONTENT}
         FOR UPDATE OF c`,
       [cardId, institutionId],
     );
