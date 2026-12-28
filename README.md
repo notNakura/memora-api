@@ -123,7 +123,8 @@ escuchan en el servidor; el https lo pone [Tailscale Funnel](https://tailscale.c
 
 La primera vez:
 
-1. Clona el repositorio en `~/srv/memora-api`.
+1. Clona el repositorio en `~/srv/memora-api`, en la rama `main` (en `test` hasta que `main` tenga la carpeta `deploy/`). Esa rama
+   solo da los scripts: lo que se publica siempre sale de `main`.
 2. Crea `~/.config/memora` (permisos 700) con dos archivos de permisos 600, que nunca se suben al repositorio:
    - `db.env`: `POSTGRES_USER=memora`, `POSTGRES_DB=memora` y `POSTGRES_PASSWORD=` con una clave larga y aleatoria.
    - `api.env`: `DATABASE_URL=postgres://memora:LA_CLAVE@db:5432/memora`, `JWT_SECRET` y las variables del correo. Los
@@ -138,7 +139,7 @@ Después:
 - **Actualizar:** `git pull` y `deploy/publicar.sh`. Guarda una copia de la base antes, y si la versión nueva no arranca vuelve a
   la anterior.
 - **Volver a otra versión:** `deploy/publicar.sh <commit de main>`.
-- **Copias:** quedan las 14 últimas en `~/backups/memora`, en el mismo servidor: no protegen si se pierde el servidor entero.
+- **Copias:** quedan las 14 últimas diarias y las 14 últimas de antes de publicar en `~/backups/memora`, en el mismo servidor: no protegen si se pierde el servidor entero.
   `deploy/restaurar.sh <archivo>` pone una en lugar de la base actual.
 - **Cambiar `api.env`** (por ejemplo, el correo): vuelve a ejecutar `deploy/publicar.sh`.
 - **Cambios en `db/schema.sql`:** la base publicada ya no se crea de nuevo, así que cada cambio necesita su propio SQL,

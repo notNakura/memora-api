@@ -24,10 +24,20 @@ if [[ "$(sql -Atc "SELECT to_regnamespace('memora') IS NULL")" == t ]]; then
   sed "/$marker/,\$d" "$source/db/schema.sql" | sql -1
   echo "Base creada, sin datos de ejemplo."
 else
-  "$DEPLOY/respaldar.sh"
+  "$DEPLOY/respaldar.sh" antes-de-publicar
 fi
 
-if ! compose up -d --wait api; then
+# /health does not ask the database, so a wrong password in api.env would go unnoticed.
+answers() {
+  compose up -d --wait api && compose exec -T api node --input-type=module -e "
+    import pg from 'pg';
+    const client = new pg.Client(process.env.DATABASE_URL);
+    client.connect().then(() => client.query('SELECT 1 FROM memora.badge LIMIT 1')).then(() => process.exit(0), (err) => {
+      console.error('La API no puede usar la base:', err.code ?? err.name);
+      process.exit(1);
+    });"
+}
+if ! answers; then
   compose logs --tail 20 api >&2
   if [[ "$previous" != none ]]; then
     echo "No arrancó: se vuelve a $previous." >&2
@@ -36,6 +46,7 @@ if ! compose up -d --wait api; then
   exit 1
 fi
 echo "$MEMORA_IMAGE" > "$MEMORA_CONFIG/version"
-# Only this version and the previous one are kept.
+# Only this version and the previous one are kept, without what the builds leave behind.
 docker images memora-api --format '{{.Repository}}:{{.Tag}}' | grep -vxF -e "$MEMORA_IMAGE" -e "$previous" | xargs -r docker rmi >/dev/null || true
+docker image prune -f --filter label=memora-api=build >/dev/null || true
 echo "Publicada: $MEMORA_IMAGE"
