@@ -25,6 +25,7 @@ con zod y pruebas con Vitest y Supertest.
   En el borrador se edita el enunciado y se ordenan, quitan y agregan preguntas.
   Al publicarla llega a los estudiantes de la sección al sincronizar; después se puede editar, cerrar y reabrir.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
+  Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
   `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
 
