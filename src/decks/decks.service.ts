@@ -4,12 +4,14 @@ import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
+import { lockUsableImages } from '../images/images.service.js';
+import { assertImageLimits } from '../images/usage.js';
 import { closeCardReports } from '../reports/notices.js';
 import type { InstitutionScope } from '../scoping/index.js';
 import { keepAskedCards } from './asked-cards.js';
 import { visibilityChanged } from './endorsements.js';
 import { completeDeckOptions, completeOptions, followAnswer, insertOptions, type Option } from './options.js';
-import { type CardInput, cardError, type DeckPatch, type NewDeck } from './validation.js';
+import { type CardInput, cardError, type DeckPatch, type NewDeck, type Zone } from './validation.js';
 import { VISIBLE_DECKS } from './visibility.js';
 
 type Actor = { userId: number; scope: InstitutionScope };
@@ -18,10 +20,12 @@ type SavedOption = Option & { optionId: number };
 export type Card = {
   cardId: number;
   unitId: number | null;
-  /** A copy may bring image_occlusion cards, which the editor does not create yet. */
-  type: CardInput['type'] | 'image_occlusion';
+  type: CardInput['type'];
   front: string;
   back: string;
+  /** Image cards only, at GET /images/:imageId. */
+  imageId: string | null;
+  zones: Zone[];
   version: number;
   updatedAt: string;
   options: SavedOption[];
@@ -52,8 +56,14 @@ const deckNotFound = () => new ApiError(404, 'DECK_NOT_FOUND', 'No encontramos e
 export const deckNotVisible = () => new ApiError(404, 'DECK_NOT_FOUND', 'No encontramos ese mazo.');
 
 /** What an edit can change, to tell whether a card really changed. */
-const contentOf = (c: Pick<Card, 'type' | 'unitId' | 'front' | 'back'> & { options: CardInput['options'] }) =>
-  JSON.stringify([c.type, c.unitId, c.front, c.back, c.options.map((o) => [o.text, o.isCorrect])]);
+const contentOf = (c: Pick<Card, 'type' | 'unitId' | 'front' | 'back' | 'imageId' | 'zones'> & { options: CardInput['options'] }) =>
+  JSON.stringify([
+    ...[c.type, c.unitId, c.front, c.back, c.imageId],
+    c.zones.map((z) => [z.x, z.y, z.width, z.height, z.text]),
+    c.options.map((o) => [o.text, o.isCorrect]),
+  ]);
+
+const zonesJson = ({ zones }: CardInput) => (zones.length ? JSON.stringify(zones) : null);
 
 async function loadDeck(client: PoolClient, deckId: number): Promise<Deck> {
   // to_jsonb gives the same naive ISO text as /sync/pull.
@@ -66,7 +76,7 @@ async function loadDeck(client: PoolClient, deckId: number): Promise<Deck> {
   );
   const { rows: cards } = await client.query<Card>(
     `SELECT c.card_id AS "cardId", c.unit_id AS "unitId", c.type, c.front, c.back, c.version,
-            to_jsonb(c.updated_at) AS "updatedAt",
+            c.image_id AS "imageId", COALESCE(c.image_zones, '[]') AS zones, to_jsonb(c.updated_at) AS "updatedAt",
             COALESCE((SELECT jsonb_agg(jsonb_build_object('optionId', o.option_id, 'text', o.text, 'isCorrect', o.is_correct)
                                        ORDER BY o.option_id)
                         FROM card_option o WHERE o.card_id = c.card_id), '[]') AS options
@@ -98,15 +108,28 @@ async function assertUnits(client: PoolClient, subjectId: number, cards: CardInp
   if (errors.length) throw invalid(...errors);
 }
 
+/** The images the caller uploaded or can see. The rest answer the same as a missing one: the phone uploads it again. */
+async function assertImages(client: PoolClient, userId: number, cards: CardInput[]) {
+  const usable = await lockUsableImages(client, userId, cards.flatMap((c) => c.imageId ?? []));
+  const errors = cards.flatMap((c, i) =>
+    c.imageId === null || usable.has(c.imageId) ? [] : [cardError(i, 'imageId', 'no encontramos su imagen: súbela de nuevo.')],
+  );
+  if (errors.length) throw invalid(...errors);
+}
+
 /** Inserts the cards in order, with their options and the author's "Nueva" state (CU-05 step 7). */
 async function insertCards(client: PoolClient, authorId: number, deckId: number, cards: CardInput[]) {
   if (!cards.length) return;
   const { rows } = await client.query<{ card_id: number }>(
-    `INSERT INTO card (deck_id, unit_id, type, front, back)
-     SELECT $1, unit_id, type, front, back FROM unnest($2::int[], $3::text[], $4::text[], $5::text[])
-       WITH ORDINALITY AS x(unit_id, type, front, back, n) ORDER BY n
+    `INSERT INTO card (deck_id, unit_id, type, front, back, image_id, image_zones)
+     SELECT $1, unit_id, type, front, back, image_id, zones::jsonb
+       FROM unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::uuid[], $7::text[])
+       WITH ORDINALITY AS x(unit_id, type, front, back, image_id, zones, n) ORDER BY n
      RETURNING card_id`,
-    [deckId, cards.map((c) => c.unitId), cards.map((c) => c.type), cards.map((c) => c.front), cards.map((c) => c.back)],
+    [
+      ...[deckId, cards.map((c) => c.unitId), cards.map((c) => c.type), cards.map((c) => c.front), cards.map((c) => c.back)],
+      ...[cards.map((c) => c.imageId), cards.map(zonesJson)],
+    ],
   );
   const cardIds = rows.map((r) => r.card_id).sort((a, b) => a - b);
   await insertOptions(client, cards.flatMap((c, i) => c.options.map((o) => ({ cardId: cardIds[i], ...o }))));
@@ -180,9 +203,10 @@ async function updateCards(client: PoolClient, { userId, scope }: Actor, deck: D
     if (!before) throw invalid(cardError(index, 'cardId', 'ya no está en el mazo.'));
     if (contentOf(before) === contentOf(card)) continue;
     await client.query(
-      `UPDATE card SET type = $2, unit_id = $3, front = $4, back = $5, image_id = NULL, version = version + 1, updated_at = LOCALTIMESTAMP
+      `UPDATE card SET type = $2, unit_id = $3, front = $4, back = $5, image_id = $6, image_zones = $7,
+              version = version + 1, updated_at = LOCALTIMESTAMP
         WHERE card_id = $1`,
-      [card.cardId, card.type, card.unitId, card.front, card.back],
+      [card.cardId, card.type, card.unitId, card.front, card.back, card.imageId, zonesJson(card)],
     );
     await replaceOptions(client, index, asked.has(card.cardId) ? { ...before, options: [] } : before, card.options);
   }
@@ -244,8 +268,8 @@ async function copyCards(client: PoolClient, authorId: number, fromDeckId: numbe
        SELECT old_id, nextval(pg_get_serial_sequence('card', 'card_id'))::int AS new_id
          FROM (SELECT card_id AS old_id FROM card WHERE deck_id = $2 AND is_active ORDER BY card_id) c
      ), new_card AS (
-       INSERT INTO card (card_id, deck_id, unit_id, type, front, back, image_id)
-       SELECT p.new_id, $3, c.unit_id, c.type, c.front, c.back, c.image_id FROM pair p JOIN card c ON c.card_id = p.old_id
+       INSERT INTO card (card_id, deck_id, unit_id, type, front, back, image_id, image_zones)
+       SELECT p.new_id, $3, c.unit_id, c.type, c.front, c.back, c.image_id, c.image_zones FROM pair p JOIN card c ON c.card_id = p.old_id
      ), new_option AS (
        INSERT INTO card_option (card_id, text, is_correct)
        SELECT p.new_id, o.text, o.is_correct FROM pair p JOIN card_option o ON o.card_id = p.old_id ORDER BY o.option_id
@@ -319,12 +343,14 @@ export function createDecksService(pool: Pool) {
       createOnce(actor, input.clientId, null, async (client) => {
         await assertSubjectAccess(client, actor, input.subjectId);
         await assertUnits(client, input.subjectId, input.cards);
+        await assertImages(client, actor.userId, input.cards);
         const { rows } = await client.query<{ deck_id: number }>(
           `INSERT INTO deck (author_id, subject_id, client_id, name, description, visibility)
            VALUES ($1, $2, $3, $4, $5, $6) RETURNING deck_id`,
           [actor.userId, input.subjectId, input.clientId, input.name, input.description ?? null, input.visibility],
         );
         await insertCards(client, actor.userId, rows[0].deck_id, input.cards);
+        await assertImageLimits(client, actor.userId, rows[0].deck_id);
         await visibilityChanged(client, rows[0].deck_id, null, input.visibility);
         await completeDeckOptions(client, rows[0].deck_id);
         return rows[0].deck_id;
@@ -353,6 +379,7 @@ export function createDecksService(pool: Pool) {
           [actor.userId, sourceDeckId, clientId],
         );
         await copyCards(client, actor.userId, sourceDeckId, rows[0].deck_id);
+        await assertImageLimits(client, actor.userId, rows[0].deck_id);
         await completeDeckOptions(client, rows[0].deck_id);
         return rows[0].deck_id;
       }),
@@ -362,6 +389,7 @@ export function createDecksService(pool: Pool) {
       withTransaction(pool, async (client) => {
         const deck = await lockOwnDeck(client, actor, deckId);
         await assertUnits(client, deck.subjectId, patch.cards);
+        await assertImages(client, actor.userId, patch.cards);
         if (patch.visibility === 'private') await assertNotAssigned(client, deckId, 'quedar privado');
         const visibility = patch.visibility ?? deck.visibility;
         await client.query(
@@ -384,6 +412,8 @@ export function createDecksService(pool: Pool) {
           await deactivateCards(client, actor, deckId, patch.deletedCardIds);
           await closeCardReports(client, patch.deletedCardIds, { ...closing, resolution: 'La tarjeta se eliminó del mazo.' });
         }
+        // Whoever is over the limits can still save anything else.
+        if (cards.some((c) => c.imageId)) await assertImageLimits(client, actor.userId, deckId);
         await completeDeckOptions(client, deckId); // the cards that were not sent
         return loadDeck(client, deckId);
       }),

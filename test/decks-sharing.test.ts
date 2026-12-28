@@ -169,7 +169,7 @@ describe('GET /institutions/:institutionId/decks/:deckId', () => {
     expect(res.body.deck).toMatchObject({ deckId, cardCount: 3, isEndorsed: false, endorsedBy: null, sourceDeckId: null });
     expect(res.body.deck.units.map((u: Row) => [u.unitId, u.number, u.cardCount])).toEqual([[1, 1, 1], [2, 2, 1], [null, null, 1]]);
     expect(res.body.deck.preview.map((c: Row) => c.cardId)).toEqual([0, 2, 3].map((i) => created[i].cardId));
-    expect(res.body.deck.preview[0]).toEqual({ cardId: created[0].cardId, type: 'basic', front: card.front, back: card.back });
+    expect(res.body.deck.preview[0]).toEqual({ cardId: created[0].cardId, type: 'basic', front: card.front, back: card.back, imageId: null, zones: [] });
 
     expect((await get(`${DECKS}/2`, luis)).body.deck.endorsedBy).toBe('María Hernández');
     await showName(2, false);
@@ -187,7 +187,7 @@ describe('POST /institutions/:institutionId/decks/:deckId/copy', () => {
 
   it('creates a private deck of the caller with the active cards and leaves the original as it was', async () => {
     const images = `WITH i AS (INSERT INTO card_image (owner_id, mime_type, width, height, sha256, data) VALUES (4, 'image/png', 1, 1, '', '') RETURNING image_id)
-      UPDATE card SET type = 'image_occlusion', image_id = (SELECT image_id FROM i) WHERE card_id = $1`;
+      UPDATE card SET type = 'image_occlusion', image_zones = '[]', image_id = (SELECT image_id FROM i) WHERE card_id = $1`;
     const source = await create(carla, { visibility: 'section', cards: [card, card, { ...card, front: 'Otra', unitId: null }] });
     await ctx.pool.query(images, [source.cards[2].cardId]);
     await send('patch', `${DECKS}/${source.deckId}`, carla, { deletedCardIds: [source.cards[1].cardId] });

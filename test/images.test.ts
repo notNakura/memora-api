@@ -24,7 +24,7 @@ const newImage = async (token: string) => {
 };
 const statusOf = async (imageId: string, token: string) => (await t.send('get', `/images/${imageId}`, token)).status;
 const setImage = (cardId: number, imageId: string) =>
-  t.query(`UPDATE card SET type = 'image_occlusion', image_id = $2 WHERE card_id = $1`, [cardId, imageId]);
+  t.query(`UPDATE card SET type = 'image_occlusion', image_zones = '[]', image_id = $2 WHERE card_id = $1`, [cardId, imageId]);
 /** A deck of the caller whose first card has a new image. */
 const deckWithImage = async (token: string, visibility = 'section') => {
   const cards = ['A', 'B'].map((front) => ({ type: 'basic', front, back: front }));

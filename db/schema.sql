@@ -225,10 +225,12 @@ CREATE TABLE card (
     front        TEXT          NOT NULL,
     back         TEXT          NOT NULL,
     image_id     UUID          REFERENCES card_image(image_id),  -- solo en las de imagen
+    image_zones  JSONB,         -- zonas tapadas: [{x, y, width, height, text}], de 0 a 1 en proporción a la imagen
     version      INT           NOT NULL DEFAULT 1 CHECK (version >= 1),
     is_active    BOOLEAN       NOT NULL DEFAULT TRUE,
     updated_at   TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CHECK (type = 'image_occlusion' OR image_id IS NULL)
+    CHECK (type = 'image_occlusion' OR image_id IS NULL),
+    CHECK ((type = 'image_occlusion') = (image_zones IS NOT NULL))
 );
 
 CREATE TABLE card_option (

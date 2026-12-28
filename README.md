@@ -20,6 +20,9 @@ con zod y pruebas con Vitest y Supertest.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
   Corregir una tarjeta que ya se preguntó en una evaluación no cambia esa pregunta ni sus notas.
+- Tarjetas de imagen con zonas tapadas: una imagen y de 1 a 20 zonas, en proporción a ella y con su texto. Se califican como una sola
+  tarjeta; quien quiera repasar cada zona por separado crea una tarjeta por zona con la misma imagen. No llevan opciones, así que no
+  salen en evaluaciones ni retos, y no se importan por CSV. Un mazo puede tener hasta 50 imágenes distintas.
 - Imágenes de las tarjetas: se suben con `POST /institutions/:id/images` (el archivo es el cuerpo, JPEG o PNG de hasta 1 MB y 2560
   píxeles por lado) y se descargan con `GET /images/:imageId`, solo quien puede ver un mazo que la usa o la tiene en una evaluación.
   Se guardan en PostgreSQL sin la ubicación ni los demás datos ocultos de la foto. Hasta 300 imágenes y 50 MB entre los mazos de una

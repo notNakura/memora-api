@@ -9,6 +9,8 @@ import { ApiError } from '../http/errors.js';
 const UNUSED_HOURS = 24;
 /** Together, the decks of a person: about the space of 200 photos made smaller by the application. */
 export const PERSON_LIMITS = { images: 300, megabytes: 50 };
+/** Different ones: whoever studies the deck downloads them all. */
+export const MAX_DECK_IMAGES = 50;
 
 const RECENT = `uploaded_at > LOCALTIMESTAMP - INTERVAL '${UNUSED_HOURS} hours'`;
 
@@ -32,6 +34,20 @@ export async function assertQuota(client: PoolClient, userId: number) {
   const { images, megabytes } = PERSON_LIMITS;
   const message = `Tus mazos pueden tener hasta ${images} imágenes y ${megabytes} MB en total. Elimina tarjetas de imagen que ya no uses.`;
   throw new ApiError(409, 'IMAGE_QUOTA', message);
+}
+
+/** Call it after saving the cards of a deck, locked before: its own limit and the one of its author. */
+export async function assertImageLimits(client: PoolClient, userId: number, deckId: number) {
+  const { rows } = await client.query<{ images: number }>(
+    'SELECT count(DISTINCT image_id)::int AS images FROM card WHERE deck_id = $1 AND is_active',
+    [deckId],
+  );
+  if (!rows[0].images) return;
+  if (rows[0].images > MAX_DECK_IMAGES) {
+    throw new ApiError(409, 'DECK_IMAGES', `Un mazo puede tener hasta ${MAX_DECK_IMAGES} imágenes distintas.`);
+  }
+  await lockQuota(client, userId);
+  await assertQuota(client, userId);
 }
 
 /**
