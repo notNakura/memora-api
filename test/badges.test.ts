@@ -1,7 +1,7 @@
 // Badges by /sync/push and /sync/pull (RF-22, CU-15). Sample data: María (2) teaches Sección 1; every test has a new
 // student there. Unit 1 is empty at first, so each test decides which of its cards the student studies.
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { addMissingBadges } from '../src/badges/badges.js';
 import { dayNumber, localDay } from '../src/sync/local-day.js';
 import { type Row, setupAssessments } from './fixtures/assessments.js';
@@ -97,6 +97,46 @@ it('awards what a batch earned before undoing it, as if each change had come alo
     await send(...deck.cards.map((id) => review(id)), ...(await undo(deck)));
     expect(await earned()).toEqual(['UNIT_MASTERED']);
   }
+});
+
+it('awards what was already met before a first batch that undoes it: the phone sends before it downloads', async () => {
+  const other = await unitDeck(1, false);
+  const undoing: ((deck: { deckId: number; cards: number[] }) => Promise<Change[]>)[] = [
+    async ({ cards }) => [review(cards[0], 1)],
+    async ({ deckId }) => attemptChanges(await phone.publish(deckId, { questionCount: 4 }), { answers: answersOf(4, false) }),
+    // The unit is complete only between both changes: without the deck whose card is not mastered.
+    async ({ cards }) => {
+      await t.query(`UPDATE deck SET visibility = 'institution' WHERE deck_id = $1`, [other.deckId]);
+      await t.query('INSERT INTO deck_subscription (student_id, deck_id) VALUES ($1, $2)', [ana.id, other.deckId]);
+      return [subscription('delete', other.deckId), review(cards[0], 1)];
+    },
+  ];
+  for (const undo of undoing) {
+    await t.query('DELETE FROM deck_assignment');
+    await t.query('DELETE FROM user_badge WHERE student_id = $1', [ana.id]);
+    const deck = await unitDeck(4);
+    await setState(deck.cards, 'mastered');
+    await send(...(await undo(deck)));
+    expect(await t.query(`SELECT 1 FROM card_state WHERE student_id = $1 AND card_id = ANY($2) AND status <> 'mastered'`, [ana.id, deck.cards])).not.toEqual([]);
+    expect(await earned()).toEqual(['UNIT_MASTERED']);
+  }
+});
+
+it('saves the reviews even if the badges fail', async () => {
+  const { cards: [card] } = await unitDeck(1);
+  await setState([card], 'mastered');
+  await t.query('ALTER TABLE user_badge RENAME TO user_badge_away');
+  const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    await send(review(card));
+    expect(quiet).toHaveBeenCalled();
+  } finally {
+    quiet.mockRestore();
+    await t.query('ALTER TABLE user_badge_away RENAME TO user_badge');
+  }
+  expect(await t.query('SELECT 1 FROM review_log WHERE student_id = $1', [ana.id])).toHaveLength(1);
+  await t.pull(ana.accessToken);
+  expect(await earned()).toEqual(['UNIT_MASTERED']);
 });
 
 it('an assessment settles the badge too, and the copy it keeps of a corrected card does not count', async () => {

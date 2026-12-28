@@ -317,15 +317,31 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
       await recomputeCardStates(client, userId, { ...pushed, states: new Map() });
       pushed.reviews.clear();
       pushed.graded = [];
-      await awardBadges(client, userId);
+    };
+    /** Without them the reviews are still worth saving; the next sync tries again. */
+    const award = async () => {
+      await client.query('SAVEPOINT badges');
+      try {
+        await awardBadges(client, userId);
+      } catch (err) {
+        console.error('Badges failed:', err);
+        await client.query('ROLLBACK TO SAVEPOINT badges');
+      }
+      await client.query('RELEASE SAVEPOINT badges');
     };
     const studiable = await studiableCards(client, userId, changes);
     const canUndoUnit = unitGuard(client, userId, changes, studiable);
     let hasReviews = false;
+    /** Whether a badge may be waiting: at first, from before this batch, because the phone sends before it downloads. */
+    let mayOweBadges = true;
     for (const change of changes) {
       // The first attempt and the reviews of its plan may come in this same batch, and they decide whether there is a second.
       if (change.table === 'attempt' && isRetake(change.payload)) await settle();
-      if ((await canUndoUnit(change)) && pushed.reviews.size) await settleSoFar();
+      if ((await canUndoUnit(change)) && (mayOweBadges || pushed.reviews.size)) {
+        if (pushed.reviews.size) await settleSoFar();
+        await award();
+        mayOweBadges = false;
+      }
       await client.query('SAVEPOINT change');
       try {
         const outcome = await applyChange(client, change, userId, pushed, studiable);
@@ -333,6 +349,7 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
         await client.query('RELEASE SAVEPOINT change');
         if (outcome.conflict) conflicts += 1;
         results.push({ id: change.id, ...outcome });
+        if (change.table === 'deck_subscription') mayOweBadges = true; // without a deck, a unit may be complete
       } catch (err) {
         await client.query('ROLLBACK TO SAVEPOINT change');
         const code = (err as { code?: string }).code;
@@ -344,7 +361,7 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
     if (changes.some((c) => c.table === 'attempt' || c.table === 'review_log')) await settle();
     const differing = [...(await recomputeCardStates(client, userId, pushed))];
     if (pushed.streaks.size || hasReviews) differing.push(...(await updateStreak(client, userId, pushed.streaks)));
-    await awardBadges(client, userId);
+    await award();
     for (const changeId of differing) {
       const result = results.find((r) => r.id === changeId && r.status === 'applied');
       if (result) result.conflict = true;
