@@ -5,7 +5,7 @@ import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import { type EmailCodes, MAX_ATTEMPTS, resendTooSoon } from './email-codes.js';
-import type { Mailer } from './mailer.js';
+import { deliver, type Mailer } from './mailer.js';
 import { hashPassword } from './passwords.js';
 import type { UserRepository, UserRow } from './user.repository.js';
 
@@ -36,6 +36,9 @@ const canReset = (u: UserRow) => u.password_hash !== null && u.email_verified_at
 type Deps = { pool: Pool; users: UserRepository; codes: EmailCodes; mailer: Mailer };
 
 export function createPasswordResetService({ pool, users, codes, mailer }: Deps) {
+  const send = (userId: number, email: string, code: string) =>
+    deliver('password reset code', userId, () => mailer.sendPasswordResetCode(email, code));
+
   /** The user row is always locked before its codes, so requests and resets cannot deadlock. */
   const lockByEmail = async (client: PoolClient, email: string) => {
     const user = await users.findByEmail(email, client);
@@ -48,14 +51,14 @@ export function createPasswordResetService({ pool, users, codes, mailer }: Deps)
     /** Sends a code when the account can be recovered, at most once every 60 s; otherwise does nothing. */
     async request(email: string): Promise<void> {
       const code = codes.generate();
-      const send = await withTransaction(pool, async (client) => {
+      const userId = await withTransaction(pool, async (client) => {
         const user = await lockByEmail(client, email);
-        if (!user) return false;
-        if ((await codes.resendWaitSeconds(client, user.user_id, 'reset_password')) > 0) return false;
+        if (!user) return null;
+        if ((await codes.resendWaitSeconds(client, user.user_id, 'reset_password')) > 0) return null;
         await codes.replaceCode(client, user.user_id, 'reset_password', code);
-        return true;
+        return user.user_id;
       });
-      if (send) await mailer.sendPasswordResetCode(email, code);
+      if (userId !== null) await send(userId, email, code);
     },
 
     /** Replaces the password with a valid code; every earlier session stops working. */
@@ -85,7 +88,7 @@ export function createPasswordResetService({ pool, users, codes, mailer }: Deps)
      * `send` after the commit; it must never reach the admin.
      */
     async issueForMember(client: PoolClient, userId: number, requestedBy: number) {
-      await users.lock(client, userId);
+      await users.lockForCode(client, userId);
       const user = await users.findById(userId, client);
       if (!user || user.password_hash === null || user.email_verified_at === null) throw accountNotActivated();
       if (!user.is_active) throw memberDisabled();
@@ -93,10 +96,11 @@ export function createPasswordResetService({ pool, users, codes, mailer }: Deps)
       if (wait > 0) throw resendTooSoon(wait);
       const code = codes.generate();
       await codes.replaceCode(client, userId, 'reset_password', code, requestedBy);
-      return { email: user.email, code };
+      return { userId, email: user.email, code };
     },
 
-    send: (email: string, code: string) => mailer.sendPasswordResetCode(email, code),
+    /** Never rejects; the caller answers without waiting for it. */
+    send,
   };
 }
 

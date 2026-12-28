@@ -114,6 +114,14 @@ export function createUserRepository(pool: Pool) {
     },
 
     /**
+     * Excludes `lock` and itself, but not the foreign keys that point to this user. An admin's reset writes
+     * its own id in email_code and audit_log, so with `lock` two admins resetting each other would deadlock.
+     */
+    async lockForCode(client: PoolClient, id: number): Promise<void> {
+      await client.query('SELECT 1 FROM app_user WHERE user_id = $1 FOR NO KEY UPDATE', [id]);
+    },
+
+    /**
      * Step 1: creates an unverified account, or sets the password of an existing unverified one
      * (self-registered or preloaded with password_hash NULL). Returns null when the email belongs
      * to a verified account, which is left untouched.

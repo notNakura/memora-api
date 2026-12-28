@@ -65,6 +65,7 @@ export async function createTestContext(
     corsOrigins: [],
     accessTokenTtl: '15m',
     refreshTokenTtl: '30d',
+    mail: null,
     ...overrides,
   };
   const mail = createFakeMailer();

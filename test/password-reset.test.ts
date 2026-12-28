@@ -2,12 +2,14 @@
 import { randomBytes } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createMembersService } from '../src/admin/members.service.js';
 import { createAuthService } from '../src/auth/auth.service.js';
 import { createEmailCodes } from '../src/auth/email-codes.js';
 import { createPasswordResetService } from '../src/auth/password-reset.js';
 import { hashPassword } from '../src/auth/passwords.js';
 import { createTokenService } from '../src/auth/tokens.js';
 import { createUserRepository } from '../src/auth/user.repository.js';
+import type { InstitutionScope } from '../src/scoping/index.js';
 import { createTestContext, signUpComplete, validProfile } from './helpers.js';
 
 type Context = Awaited<ReturnType<typeof createTestContext>>;
@@ -538,5 +540,47 @@ describe('POST /admin/institutions/:institutionId/members/:membershipId/password
     expect(res.status).toBe(429);
     expect(res.body.error.code).toBe('TOO_MANY_ATTEMPTS');
     expect(resetsTo(member.email, limited)).toHaveLength(5);
+
+    // An admin of another institution still gets the 404 of a stranger, not the 429 of this member.
+    const other = await institution(limited);
+    const stranger = await start(other.admin.accessToken, other.id, membershipId, limited);
+    expect(stranger.status).toBe(404);
+    expect(stranger.body.error.code).toBe('MEMBER_NOT_FOUND');
+  });
+
+  it('lets two admins reset each other at the same time', async () => {
+    const inst = await institution();
+    const second = await signUpComplete(ctx);
+    const secondMembership = await addMembership(ctx, second.id, inst.id, 'institution_admin');
+    const { rows } = await ctx.pool.query('SELECT membership_id FROM membership WHERE user_id = $1', [inst.admin.id]);
+
+    // Each transaction waits until the other one also holds its user row.
+    const users = createUserRepository(ctx.pool);
+    let holding = 0;
+    let bothHold = () => {};
+    const barrier = new Promise<void>((resolve) => (bothHold = resolve));
+    const resets = createPasswordResetService({
+      pool: ctx.pool,
+      users: {
+        ...users,
+        async lockForCode(client, id) {
+          await users.lockForCode(client, id);
+          holding += 1;
+          if (holding === 2) bothHold();
+          await barrier;
+        },
+      },
+      codes: createEmailCodes(ctx.config.jwtSecret),
+      mailer: ctx.mail.mailer,
+    });
+    const members = createMembersService(ctx.pool, resets);
+    const scope = { institutionId: inst.id } as InstitutionScope;
+    await Promise.all([
+      members.startPasswordReset({ userId: inst.admin.id, scope }, secondMembership),
+      members.startPasswordReset({ userId: second.id, scope }, rows[0].membership_id),
+    ]);
+    expect(resetsTo(inst.admin.email)).toHaveLength(1);
+    expect(resetsTo(second.email)).toHaveLength(1);
+    expect(await auditRows(inst.id)).toHaveLength(2);
   });
 });

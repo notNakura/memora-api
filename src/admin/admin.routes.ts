@@ -194,7 +194,8 @@ export function adminRouter({
   });
   router.post(`${BASE}/members/:membershipId/password-reset`, ...institutionAdmin, async (req, res) => {
     const membershipId = routeId(req.params.membershipId, memberNotFound);
-    const key = String(membershipId);
+    // With the institution in the key, the sends of a member never count for an admin of another one.
+    const key = `${req.scope!.institutionId}:${membershipId}`;
     limits.adminResetPerMember.check(key);
     await members.startPasswordReset(actor(req), membershipId);
     limits.adminResetPerMember.hit(key);
