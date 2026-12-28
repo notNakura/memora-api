@@ -33,7 +33,7 @@ it('lists every active student with their attempts and what the teacher granted,
   expect(body.summary).toEqual({ studentCount: 2, submittedCount: 2, reachedCount: 1, averageGrade: 15 });
   expect(studentOf(body, LUIS)).toEqual({
     ...{ studentId: LUIS, name: expect.stringContaining('Luis'), isEnrolled: true, countingAttempt: 1, reachedMinimum: true },
-    ...{ hasPendingPlan: false, extraTimeSec: 0, newClosesAt: null },
+    ...{ unfinishedAttempt: null, hasPendingPlan: false, extraTimeSec: 0, newClosesAt: null },
     attempts: [{ attemptNumber: 1, masteryPct: 100, grade: 20, finishedAt: expect.any(String), isLateSync: false }],
   });
   expect(studentOf(body, CARLA)).toMatchObject({ reachedMinimum: false, hasPendingPlan: true, extraTimeSec: 600, attempts: [{ masteryPct: 50, grade: 10 }] });

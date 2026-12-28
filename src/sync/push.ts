@@ -7,7 +7,7 @@ import { withTransaction } from '../db.js';
 import { reviewedCard } from '../decks/asked-cards.js';
 import { STUDIABLE_CARDS, VISIBLE_DECKS } from '../decks/visibility.js';
 import { notifyReport } from '../reports/notices.js';
-import { addAnswer, addAttempt, isRetake, settleAttempts, updateAttempt } from './attempts.js';
+import { addAnswer, addAttempt, assertNotVoided, isRetake, settleAttempts, updateAttempt } from './attempts.js';
 import { type PushedCards, recomputeCardStates, storeStateWithoutHistory } from './card-state.js';
 import { SCOPE } from './pull.js';
 import { PHONE_DATE, REASONS, reject, Rejected } from './rejections.js';
@@ -185,6 +185,7 @@ async function applyChange(
       own(payload, 'student_id', userId);
       if (payload.source === 'assessment' || payload.source === 'diagnostic' || payload.attempt_id) {
         // The server writes these from the answers when it grades the attempt, so they cannot count twice.
+        await assertNotVoided(client, payload.attempt_id, userId);
         await assertOwnRow(client, 'SELECT 1 FROM attempt WHERE attempt_id = $1 AND student_id = $2', [payload.attempt_id, userId]);
         return { status: 'duplicate' };
       }

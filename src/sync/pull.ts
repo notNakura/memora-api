@@ -10,8 +10,10 @@
 //   * every other table is sent in full on each pull: they have no updated_at, are small per user, and
 //     carry statuses (institution.status, membership.status, enrollment.status, assessment.status...) that
 //     change in place, so a created-at filter would miss suspensions and removals.
-// Never sent: email_code, audit_log, app_user.password_hash, other people's private rows.
+// Never sent: email_code, audit_log, app_user.password_hash, other people's private rows. Of audit_log only the ids of the
+// person's own voided attempts leave, as `voided_attempt`.
 import type { Pool, PoolClient } from 'pg';
+import { VOIDED_ATTEMPTS } from '../assessments/voided-attempts.js';
 import { rollback } from '../db.js';
 import { isAskedCopy, reviewedCard } from '../decks/asked-cards.js';
 import { publicName, VISIBLE_DECKS } from '../decks/visibility.js';
@@ -141,6 +143,8 @@ export async function pullChanges(pool: Pool, userId: number, since: string | nu
       `t.user_id = $1 AND ($2::timestamp IS NULL OR t.created_at > $2::timestamp - INTERVAL '${OVERLAP_MINUTES} minutes')`,
       [userId, since],
     );
+    // Not a table of the phone: the attempts it has to forget, answers and queued changes included.
+    tables.voided_attempt = (await client.query(VOIDED_ATTEMPTS, [userId])).rows;
     await client.query('COMMIT');
     return { cursor: rows[0].cursor, tables };
   } catch (err) {
