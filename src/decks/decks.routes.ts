@@ -27,8 +27,10 @@ export function decksRouter({ auth, pool }: { auth: AuthService; pool: Pool }): 
     scoping.requireRole('student', 'teacher'),
   );
 
+  // 201 when the deck is created now, 200 when a retry gets the one its clientId already created.
   router.post(DECKS_PATH, async (req, res) => {
-    res.status(201).json({ deck: await decks.create(actorOf(req), parseDeck(createDeckSchema, req.body)) });
+    const { created, deck } = await decks.create(actorOf(req), parseDeck(createDeckSchema, req.body));
+    res.status(created ? 201 : 200).json({ deck });
   });
 
   router.patch(`${DECKS_PATH}/:deckId`, async (req, res) => {

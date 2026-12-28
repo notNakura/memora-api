@@ -3,7 +3,9 @@
 // each change has its own savepoint so a rejected change never undoes the others.
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
+import { VISIBLE_DECKS } from '../decks/visibility.js';
 import { recomputeCardState } from './card-state.js';
+import { SCOPE } from './pull.js';
 
 export const UPLOAD_TABLES = [
   'review_log',
@@ -39,6 +41,7 @@ export const REASONS = {
   otherPerson: 'No puedes enviar datos de otra persona.',
   notFound: 'No encontramos el registro relacionado con este cambio.',
   noAccess: 'No tienes acceso a esa evaluación.',
+  deckNotVisible: 'Ese mazo ya no está disponible para ti.',
   suspended: 'La institución está suspendida: no acepta cambios.',
   late: 'La evaluación ya había cerrado cuando empezaste el intento.',
   attemptTaken: 'Ese intento ya se había registrado.',
@@ -149,6 +152,21 @@ async function checkAttempt(client: PoolClient, payload: Record<string, unknown>
   if (!payload.started_at || !row.on_time) reject(REASONS.late);
 }
 
+async function assertDeckVisible(client: PoolClient, userId: number, deckId: unknown) {
+  const { rowCount } = await client.query(`${VISIBLE_DECKS} SELECT 1 FROM visible_deck WHERE deck_id = $2`, [userId, deckId]);
+  if (!rowCount) reject(REASONS.deckNotVisible);
+}
+
+/** A card can be reported if its deck is visible or came in an assessment (all_deck of the download). */
+async function assertCardVisible(client: PoolClient, userId: number, cardId: unknown) {
+  const { rowCount } = await client.query(
+    `${SCOPE} SELECT 1 FROM card c WHERE c.card_id = $2
+       AND (c.deck_id IN (SELECT deck_id FROM visible_deck) OR c.deck_id IN (SELECT deck_id FROM all_deck))`,
+    [userId, cardId],
+  );
+  if (!rowCount) reject(REASONS.deckNotVisible);
+}
+
 type Outcome = { status: 'applied' | 'duplicate'; conflict?: true; serverId?: number };
 
 async function applyChange(client: PoolClient, change: Change, userId: number): Promise<Outcome> {
@@ -244,6 +262,7 @@ async function applyChange(client: PoolClient, change: Change, userId: number): 
         [payload.card_id, userId, payload.reason, payload.reported_at ?? null, payload.description ?? null],
       );
       if (same.rowCount) return { status: 'duplicate', serverId: same.rows[0].report_id };
+      await assertCardVisible(client, userId, payload.card_id);
       const { columns, values } = pick(table, payload);
       const { rows } = await client.query<{ report_id: number }>(
         `INSERT INTO error_report (${columns.join(', ')}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')})
@@ -255,6 +274,7 @@ async function applyChange(client: PoolClient, change: Change, userId: number): 
 
     case 'deck_subscription':
       own(payload, 'student_id', userId);
+      if (op !== 'delete') await assertDeckVisible(client, userId, payload.deck_id);
       if (op === 'insert') return { status: await insertOnce(client, table, payload) };
       if (op === 'update') {
         return { status: await updateOwn(client, table, ['exam_date'], 'deck_id', payload, userId) };
@@ -274,6 +294,7 @@ const DATA_ERRORS: Record<string, string> = {
   '23505': REASONS.attemptTaken, // unique (only attempt_number can collide after ON CONFLICT DO NOTHING)
   '23514': REASONS.invalid, // check
   '23502': REASONS.invalid, // not null
+  '22021': REASONS.invalid, // null character in a text
   '22P02': REASONS.invalid, // invalid text representation (bad UUID, number)
   '22007': REASONS.invalid, // invalid datetime
   '22008': REASONS.invalid, // datetime out of range

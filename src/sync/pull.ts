@@ -10,34 +10,17 @@
 //     change in place, so a created-at filter would miss suspensions and removals.
 // Never sent: email_code, audit_log, app_user.password_hash, other people's private rows.
 import type { Pool, PoolClient } from 'pg';
+import { publicName, VISIBLE_DECKS } from '../decks/visibility.js';
 
-/** Institutions where the caller has an active membership; the rest of the scope hangs from it. */
-const SCOPE = `
-WITH my_inst AS (
-  SELECT DISTINCT institution_id FROM membership WHERE user_id = $1 AND status = 'active'
-),
-my_area AS (SELECT area_id FROM area WHERE institution_id IN (SELECT institution_id FROM my_inst)),
-my_subject AS (SELECT subject_id FROM subject WHERE area_id IN (SELECT area_id FROM my_area)),
-my_section AS (
-  SELECT s.section_id FROM section s
-  WHERE s.subject_id IN (SELECT subject_id FROM my_subject)
-    AND (s.teacher_id = $1 OR EXISTS (
-      SELECT 1 FROM enrollment e WHERE e.section_id = s.section_id AND e.student_id = $1 AND e.status = 'active'))
-),
--- What the caller studies (subscribed or assigned), only while its visibility reaches them (RF-07): the whole
--- institution, or for a section deck the sections it is assigned to and those of its author in that subject.
+/** What the phone keeps, on top of what the caller can see. */
+export const SCOPE = `${VISIBLE_DECKS},
+-- What the caller studies: their own decks and those subscribed or assigned, only while they can see them (RF-07).
 my_deck AS (
   SELECT d.deck_id FROM deck d
-  WHERE d.subject_id IN (SELECT subject_id FROM my_subject) AND NOT d.is_deleted
-    AND (d.author_id = $1 OR (NOT d.is_hidden AND d.visibility <> 'private' AND (
-      d.deck_id IN (SELECT deck_id FROM deck_assignment WHERE section_id IN (SELECT section_id FROM my_section))
-      OR (d.deck_id IN (SELECT deck_id FROM deck_subscription WHERE student_id = $1)
-          AND (d.visibility = 'institution' OR EXISTS (
-            SELECT 1 FROM section s
-            WHERE s.subject_id = d.subject_id AND s.section_id IN (SELECT section_id FROM my_section)
-              AND (s.teacher_id = d.author_id OR EXISTS (
-                SELECT 1 FROM enrollment e
-                WHERE e.section_id = s.section_id AND e.student_id = d.author_id AND e.status = 'active'))))))))
+  WHERE d.deck_id IN (SELECT deck_id FROM visible_deck)
+    AND (d.author_id = $1
+      OR d.deck_id IN (SELECT deck_id FROM deck_assignment WHERE section_id IN (SELECT section_id FROM my_section))
+      OR d.deck_id IN (SELECT deck_id FROM deck_subscription WHERE student_id = $1))
 ),
 my_assessment AS (
   SELECT a.assessment_id, a.deck_id FROM assessment a
@@ -91,15 +74,21 @@ const FULL_TABLES: Record<string, string> = {
 };
 
 /** Never leave the server, whatever the query returns. */
-const PRIVATE_COLUMNS: Record<string, string[]> = { app_user: ['password_hash'] };
+const PRIVATE_COLUMNS: Record<string, string[]> = { app_user: ['password_hash'], deck: ['client_id'] };
+
+/** Fields that are not columns of the table: the phone has no app_user row of the authors to read the name from. */
+const COMPUTED: Record<string, string> = {
+  deck: `jsonb_build_object('author_name', (SELECT ${publicName('u')} FROM app_user u WHERE u.user_id = t.author_id))`,
+};
 
 export type PullResult = { cursor: string; tables: Record<string, Record<string, unknown>[]> };
 
 async function selectRows(client: PoolClient, table: string, where: string, params: unknown[]) {
   const strip = (PRIVATE_COLUMNS[table] ?? []).map((c) => ` - '${c}'`).join('');
+  const computed = COMPUTED[table] ? ` || ${COMPUTED[table]}` : '';
   // to_jsonb keeps TIMESTAMP values as naive ISO text (no time zone shift) and booleans as JSON booleans.
   const { rows } = await client.query<{ row: Record<string, unknown> }>(
-    `${SCOPE} SELECT to_jsonb(t)${strip} AS row FROM ${table} t WHERE ${where}`,
+    `${SCOPE} SELECT to_jsonb(t)${strip}${computed} AS row FROM ${table} t WHERE ${where}`,
     params,
   );
   return rows.map((r) => r.row);
