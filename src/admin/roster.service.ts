@@ -124,7 +124,7 @@ async function enrollmentFor(client: PoolClient, institutionId: number, userId: 
     await client.query(
       `INSERT INTO enrollment (section_id, student_id, status) VALUES ($1, $2, $3)
        ON CONFLICT (section_id, student_id) DO UPDATE
-         SET status = EXCLUDED.status, ended_at = NULL
+         SET status = EXCLUDED.status, enrolled_at = LOCALTIMESTAMP, ended_at = NULL
          WHERE enrollment.status NOT IN ('active', 'invited')`,
       [rows[0].section_id, userId, verified ? 'active' : 'invited'],
     );
