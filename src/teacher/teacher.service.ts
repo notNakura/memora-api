@@ -12,6 +12,9 @@ import { VISIBLE_DECKS } from '../decks/visibility.js';
 import { ApiError } from '../http/errors.js';
 import { CODE_ALPHABET, sectionFull } from '../institutions/join-codes.js';
 import { membershipStatus, upsertMembership } from '../institutions/memberships.js';
+import { today } from '../sync/local-day.js';
+import { STREAK_FIELDS } from '../sync/streak.js';
+import { type Streak, streakOn } from '../sync/streak-rules.js';
 import { parseRoster, type RosterRow } from './roster-csv.js';
 
 type Db = Pool | PoolClient;
@@ -649,10 +652,7 @@ export function createTeacherService(pool: Pool) {
             ORDER BY cs.lapses DESC, c.card_id LIMIT $3`,
           [sectionId, studentId, HARDEST_CARDS],
         ),
-        pool.query<{ current_days: number; best_streak: number }>(
-          'SELECT current_days, best_streak FROM streak WHERE student_id = $1',
-          [studentId],
-        ),
+        pool.query<Streak>(`SELECT ${STREAK_FIELDS} FROM streak WHERE student_id = $1`, [studentId]),
         pool.query<{ days: number; day: number; is_completed: boolean }>(
           `SELECT p.days, LEAST(p.days, GREATEST(1, CURRENT_DATE - p.created_at::date + 1))::int AS day, p.is_completed
              FROM reinforcement_plan p JOIN attempt a ON a.attempt_id = p.attempt_id
@@ -690,7 +690,8 @@ export function createTeacherService(pool: Pool) {
           grade: num(a.grade),
         })),
         hardestCards: hardest.rows.map((c) => ({ cardId: c.card_id, front: c.front, lapses: c.lapses })),
-        streak: streak.rows[0] ? { currentDays: streak.rows[0].current_days, bestStreak: streak.rows[0].best_streak } : null,
+        // The stored days are the ones of the last review: they do not go down by themselves when the streak is lost.
+        streak: streak.rows[0] ? { currentDays: streakOn(streak.rows[0], today()), bestStreak: streak.rows[0].best } : null,
         plan: plan.rows[0] ? { day: plan.rows[0].day, days: plan.rows[0].days, completed: plan.rows[0].is_completed } : null,
       };
     },

@@ -620,7 +620,7 @@ describe('GET /sections/:sectionId/students/:studentId (screen 28, RF-38, CU-23)
     await addReview(s.id, unit2[0].cardId, 4, 1);
     await addReview(s.id, unit2[0].cardId, 4, 3);
     await addReview(s.id, unit1[0].cardId, 10);
-    await q(`INSERT INTO streak (student_id, current_days, best_streak, last_activity_date) VALUES ($1, 0, 9, CURRENT_DATE - 4)`, [
+    await q(`INSERT INTO streak (student_id, current_days, best_streak, last_activity_date) VALUES ($1, 6, 9, CURRENT_DATE - 4)`, [
       s.id,
     ]);
     const [{ assessment_id }] = await q<{ assessment_id: number }>(

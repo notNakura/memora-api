@@ -9,6 +9,8 @@ import { addAnswer, addAttempt, isRetake, settleAttempts, updateAttempt } from '
 import { type PushedCards, recomputeCardStates, storeStateWithoutHistory } from './card-state.js';
 import { SCOPE } from './pull.js';
 import { PHONE_DATE, REASONS, reject, Rejected } from './rejections.js';
+import { readStreak, updateStreak } from './streak.js';
+import type { Streak } from './streak-rules.js';
 
 export const UPLOAD_TABLES = [
   'review_log',
@@ -56,7 +58,6 @@ const COLUMNS: Record<string, string[]> = {
     'extra_time_sec', 'pauses',
   ],
   challenge_card: ['challenge_id', 'card_id', 'selected_option_id', 'response_time_ms', 'confirmed'],
-  streak: ['current_days', 'best_streak', 'last_activity_date', 'freezes_available', 'last_freeze_date'],
   error_report: ['card_id', 'reporter_id', 'reason', 'description', 'reported_at'],
   deck_subscription: ['student_id', 'deck_id', 'subscribed_at', 'exam_date'],
 };
@@ -140,6 +141,8 @@ async function studiableCards(client: PoolClient, userId: number, changes: Chang
   return new Set(rows.map((r) => r.card_id));
 }
 
+/** What the changes leave to settle once, when the whole batch is in. */
+type Pushed = PushedCards & { streaks: Map<number, Streak> };
 type Outcome = { status: 'applied' | 'duplicate'; conflict?: true; serverId?: number };
 
 /** What the replay needs to trust a review: its UUID, the card and its date. */
@@ -149,7 +152,7 @@ async function applyChange(
   client: PoolClient,
   change: Change,
   userId: number,
-  pushed: PushedCards,
+  pushed: Pushed,
   studiable: Set<number>,
 ): Promise<Outcome> {
   const { table, op } = change;
@@ -229,19 +232,9 @@ async function applyChange(
     case 'streak': {
       if (op === 'delete') reject(REASONS.notAllowed);
       own(payload, 'student_id', userId);
-      const { columns, values } = pick(table, payload);
-      // The newest activity date wins; an older device state is a conflict settled by the server.
-      const { rowCount } = await client.query(
-        `INSERT INTO streak (student_id${columns.map((c) => `, ${c}`).join('')})
-         VALUES ($1${columns.map((_, i) => `, $${i + 2}`).join('')})
-         ON CONFLICT (student_id) DO UPDATE SET ${
-           columns.length ? columns.map((c) => `${c} = EXCLUDED.${c}`).join(', ') : 'student_id = EXCLUDED.student_id'
-         }
-         WHERE streak.last_activity_date IS NULL OR EXCLUDED.last_activity_date IS NULL
-            OR EXCLUDED.last_activity_date >= streak.last_activity_date`,
-        [userId, ...values],
-      );
-      return rowCount ? { status: 'applied' } : { status: 'applied', conflict: true };
+      // Settled with the reviews when the whole batch is in.
+      pushed.streaks.set(change.id, readStreak(payload));
+      return { status: 'applied' };
     }
 
     case 'error_report': {
@@ -300,7 +293,7 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
   return withTransaction(pool, async (client) => {
     const results: ChangeResult[] = [];
     let conflicts = 0;
-    const pushed: PushedCards = { reviews: new Map(), states: new Map(), graded: [] };
+    const pushed: Pushed = { reviews: new Map(), states: new Map(), graded: [], streaks: new Map() };
     // One push at a time per student: two phones at once must not compute a card without each other's reviews.
     await client.query('SELECT 1 FROM app_user WHERE user_id = $1 FOR NO KEY UPDATE', [userId]);
     const settle = async () => pushed.graded.push(...(await settleAttempts(client, userId)));
@@ -323,7 +316,9 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
       }
     }
     if (changes.some((c) => c.table === 'attempt' || c.table === 'review_log')) await settle();
-    for (const changeId of await recomputeCardStates(client, userId, pushed)) {
+    const differing = [...(await recomputeCardStates(client, userId, pushed))];
+    if (pushed.streaks.size || pushed.reviews.size) differing.push(...(await updateStreak(client, userId, pushed.streaks)));
+    for (const changeId of differing) {
       const result = results.find((r) => r.id === changeId && r.status === 'applied');
       if (result) result.conflict = true;
       conflicts += 1;
