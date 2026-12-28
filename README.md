@@ -89,7 +89,8 @@ entorno:
 
 - **En desarrollo**, sin ninguna de ellas, los códigos se muestran en la consola del servidor.
 - **En producción** define `NODE_ENV=production`: la API no arranca si falta alguna, y los códigos nunca salen por la
-  consola ni por los registros.
+  consola ni por los registros. **Si olvidas `NODE_ENV`** (o copias el `development` de `.env.example`) y tampoco defines
+  las variables del correo, la API arranca igual, nadie recibe correos y los códigos quedan escritos en la consola.
 
 Para usar una cuenta de Gmail:
 

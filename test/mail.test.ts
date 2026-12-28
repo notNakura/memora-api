@@ -256,6 +256,10 @@ describe('mail settings', () => {
     }
   });
 
+  it('counts capitals and spaces around the name as production too', () => {
+    for (const NODE_ENV of ['Production', ' production ']) expect(() => loadConfig({ ...base, NODE_ENV })).toThrow('Missing mail settings');
+  });
+
   it('never writes codes to the console in production', () => {
     vi.stubEnv('NODE_ENV', 'production');
     expect(() => createApp({ ...ctx.config, mail: null }, ctx.pool)).toThrow('not allowed in production');

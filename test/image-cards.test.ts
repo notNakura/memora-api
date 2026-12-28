@@ -95,6 +95,7 @@ describe('an image card', () => {
       [{ zones: [{ ...nucleus, y: '0.2' }] }, 'zones', 'una zona tapada no es válida.'],
       [{ zones: [{ ...nucleus, text: ' ' }] }, 'zones', 'escribe el texto de cada zona tapada.'],
       [{ zones: [{ ...nucleus, text: 'x'.repeat(101) }] }, 'zones', 'el texto de cada zona puede tener hasta 100 caracteres.'],
+      [{ zones: Array(20).fill({ ...nucleus, text: 'x'.repeat(100) }) }, 'zones', 'los textos de las zonas son demasiado largos en total: acorta algunos.'],
       [{ options: [{ text: 'Sí', isCorrect: true }, { text: 'No', isCorrect: false }] }, 'options', 'las tarjetas de imagen no llevan opciones: el texto va en cada zona.'],
       [basic('Otra'), 'imageId', 'solo las tarjetas de imagen con zonas tapadas llevan una imagen.'],
       [{ type: 'basic', imageId: null, zones: [] }, 'back', 'falta el reverso.'],

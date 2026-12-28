@@ -6,6 +6,7 @@ export const MAX_CARDS = 500;
 /** The gap of a cloze card (docs/06_importacion_csv.md). */
 const GAP = '____';
 
+const MAX_BACK = 2000;
 const NO_BACK = 'falta el reverso.';
 
 const id = (message: string) => z.int(message).positive(message).max(2_147_483_647, message);
@@ -43,7 +44,7 @@ const cardFields = z.object({
   type: z.enum(['basic', 'cloze', 'ordering', 'image_occlusion'], 'elige un tipo de tarjeta válido.'),
   front: text('falta el anverso.', 2000, 'el anverso no puede tener más de 2000 caracteres.'),
   /** An image card has none of its own: it is the text of its zones. */
-  back: text(NO_BACK, 2000, 'el reverso no puede tener más de 2000 caracteres.').optional(),
+  back: text(NO_BACK, MAX_BACK, 'el reverso no puede tener más de 2000 caracteres.').optional(),
   unitId: id('la unidad no es válida.').nullable().default(null),
   options: z
     .array(
@@ -58,12 +59,16 @@ const cardFields = z.object({
   zones: z.array(zone, BAD_ZONE).max(MAX_ZONES, `puedes tapar hasta ${MAX_ZONES} zonas.`).default([]),
 });
 
+/** The answer of an image card, for the lists that show cards as text. */
+const zonesText = (zones: Zone[]) => zones.map((z) => z.text).join(' · ');
+
 const checkCard = (card: z.output<typeof cardFields>, ctx: z.RefinementCtx) => {
   const fail = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
   const { type, front, back, options, imageId, zones } = card;
   if (type === 'image_occlusion') {
     if (!imageId) fail('imageId', 'elige una imagen.');
     if (!zones.length) fail('zones', 'tapa al menos una zona de la imagen.');
+    if (zonesText(zones).length > MAX_BACK) fail('zones', 'los textos de las zonas son demasiado largos en total: acorta algunos.');
     if (options.length) fail('options', 'las tarjetas de imagen no llevan opciones: el texto va en cada zona.');
     return;
   }
@@ -81,10 +86,9 @@ const checkCard = (card: z.output<typeof cardFields>, ctx: z.RefinementCtx) => {
   }
 };
 
-/** The answer of an image card, for the lists that show cards as text. */
 const withBack = <T extends z.output<typeof cardFields>>(card: T) => ({
   ...card,
-  back: card.type === 'image_occlusion' ? card.zones.map((z) => z.text).join(' · ') : card.back!,
+  back: card.type === 'image_occlusion' ? zonesText(card.zones) : card.back!,
 });
 
 const name = text('Escribe el nombre del mazo.', 100, 'El nombre no puede tener más de 100 caracteres.', NOT_STORABLE);

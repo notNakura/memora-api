@@ -761,7 +761,7 @@ describe('Moderación y bitácora (screen 37)', () => {
       },
     ]);
     expect(res.body.cards).toEqual([
-      { cardId, deckId, deckName: 'Física I – fórmulas', front: 'F = ?', reportCount: 3, isHidden: false },
+      { cardId, deckId, deckName: 'Física I – fórmulas', type: 'basic', front: 'F = ?', imageId: null, zones: [], reportCount: 3, isHidden: false },
     ]);
   });
 
