@@ -468,7 +468,7 @@ export function createTeacherService(pool: Pool) {
         }
         await client.query(
           `UPDATE section SET join_mode = $2, capacity = $3,
-                  code_expires_at = CASE WHEN $4::date IS NULL THEN NULL ELSE $4::date + TIME '23:59' END
+                  code_expires_at = CASE WHEN $4::date IS NULL THEN NULL ELSE $4::date + TIME '23:59:59' END
             WHERE section_id = $1`,
           [sectionId, next.joinMode, next.capacity, next.codeExpiresOn],
         );
