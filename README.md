@@ -24,6 +24,9 @@ con zod y pruebas con Vitest y Supertest.
 - Evaluaciones del profesor sobre un mazo asignado a su sección, con una pregunta de cuatro opciones por tarjeta.
   En el borrador se edita el enunciado y se ordenan, quitan y agregan preguntas.
   Al publicarla llega a los estudiantes de la sección al sincronizar; después se puede editar, cerrar y reabrir.
+  Las preguntas dejan de poder cambiarse cuando abre.
+- Calificación de los intentos en el servidor a partir de las opciones elegidas. Un intento vale si empezó antes del
+  cierre, aunque llegue después, y la nota solo se envía al estudiante si el profesor decidió mostrarla.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
   Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de

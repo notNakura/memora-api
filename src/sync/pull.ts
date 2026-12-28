@@ -83,10 +83,15 @@ const FULL_TABLES: Record<string, string> = {
 /** Never leave the server, whatever the query returns. */
 const PRIVATE_COLUMNS: Record<string, string[]> = { app_user: ['password_hash'], deck: ['client_id'] };
 
-/** Fields added or replaced: the phone has no app_user row to read the author's name from; a comment is for its author. */
+/**
+ * Fields added or replaced: the phone has no app_user row to read the author's name from; a comment is for its author;
+ * the grade over 20 only leaves when the teacher chose to show it (the mastery always does: the phone computes it too).
+ */
 const COMPUTED: Record<string, string> = {
   deck: `jsonb_build_object('author_name', (SELECT ${publicName('u')} FROM app_user u WHERE u.user_id = t.author_id))`,
   deck_endorsement: `jsonb_build_object('comment', CASE WHEN ${ENDORSEMENT_PARTY} THEN t.comment END)`,
+  attempt: `jsonb_build_object('grade', (SELECT CASE WHEN a.show_grade THEN t.grade END
+                                       FROM assessment a WHERE a.assessment_id = t.assessment_id))`,
 };
 
 export type PullResult = { cursor: string; tables: Record<string, Record<string, unknown>[]> };

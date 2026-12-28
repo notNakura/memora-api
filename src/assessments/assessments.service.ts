@@ -33,6 +33,11 @@ export const hasAttempts = () =>
     'ASSESSMENT_HAS_ATTEMPTS',
     'Ya hay estudiantes que la presentaron: no se pueden cambiar las preguntas, el dominio mínimo ni los efectos.',
   );
+/** From then on somebody may be answering without connection, and the server does not know it yet. */
+const opened = (message: string) => new ApiError(409, 'ASSESSMENT_OPENED', message);
+export function assertNotOpened({ phase }: AssessmentSummary) {
+  if (phase === 'open') throw opened('Esta evaluación ya abrió: sus preguntas no se pueden cambiar.');
+}
 
 /** API field -> column. */
 const COLUMNS = {
@@ -169,6 +174,9 @@ export function createAssessmentsService(pool: Pool) {
         assertNotClosed(before);
         const { changed, oldValue, newValue } = changesOf(before, patch);
         if (before.hasAttempts && changed.some((f) => RESULT_FIELDS.includes(f))) throw hasAttempts();
+        if (before.phase === 'open' && changed.includes('opensAt')) {
+          throw opened('Esta evaluación ya abrió: su fecha de apertura no se puede cambiar.');
+        }
         if (before.status === 'published') assertPublishedDates(changed, patch);
         if (!closesAfterOpening({ ...before, ...patch })) throw invalid('closesAt', CLOSES_BEFORE_OPENING);
         const { columns, values } = columnsOf(patch);

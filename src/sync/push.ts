@@ -4,8 +4,10 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
 import { STUDIABLE_CARDS, VISIBLE_DECKS } from '../decks/visibility.js';
+import { addAnswer, addAttempt, gradeAttempts, isRetake, updateAttempt } from './attempts.js';
 import { type PushedCards, recomputeCardStates, storeStateWithoutHistory } from './card-state.js';
 import { SCOPE } from './pull.js';
+import { PHONE_DATE, REASONS, reject, Rejected } from './rejections.js';
 
 export const UPLOAD_TABLES = [
   'review_log',
@@ -32,22 +34,6 @@ export type ChangeResult = {
 };
 export type PushResult = { results: ChangeResult[]; conflicts: number };
 
-export const REASONS = {
-  downloadOnly: 'Esta información solo la cambia el servidor o un administrador.',
-  onlineOnly: 'Los mazos y tarjetas se publican con conexión desde el editor.',
-  unknownTable: 'Esta información no se sincroniza.',
-  notAllowed: 'Esta operación no está permitida.',
-  appendOnly: 'El historial de repasos solo agrega filas.',
-  otherPerson: 'No puedes enviar datos de otra persona.',
-  notFound: 'No encontramos el registro relacionado con este cambio.',
-  noAccess: 'No tienes acceso a esa evaluación.',
-  deckNotVisible: 'Ese mazo ya no está disponible para ti.',
-  suspended: 'La institución está suspendida: no acepta cambios.',
-  late: 'La evaluación ya había cerrado cuando empezaste el intento.',
-  attemptTaken: 'Ese intento ya se había registrado.',
-  invalid: 'Los datos de este cambio no son válidos.',
-} as const;
-
 const DOWNLOAD_TABLES = new Set([
   'institution', 'area', 'membership', 'academic_term', 'subject', 'unit', 'section', 'enrollment',
   'unit_unlock', 'deck_endorsement', 'deck_assignment', 'assessment', 'question', 'assessment_exception',
@@ -66,19 +52,9 @@ const COLUMNS: Record<string, string[]> = {
     'extra_time_sec', 'pauses',
   ],
   challenge_card: ['challenge_id', 'card_id', 'selected_option_id', 'response_time_ms', 'confirmed'],
-  attempt: [
-    'attempt_id', 'assessment_id', 'student_id', 'attempt_number', 'started_at', 'finished_at', 'mastery_pct',
-    'grade', 'extra_time_sec',
-  ],
-  answer: ['attempt_id', 'question_id', 'selected_option_id', 'is_correct', 'response_time_ms'],
   streak: ['current_days', 'best_streak', 'last_activity_date', 'freezes_available', 'last_freeze_date'],
   error_report: ['card_id', 'reporter_id', 'reason', 'description', 'reported_at'],
   deck_subscription: ['student_id', 'deck_id', 'subscribed_at', 'exam_date'],
-};
-
-class Rejected extends Error {}
-const reject = (reason: string): never => {
-  throw new Rejected(reason);
 };
 
 /** The owner column must be the caller; it is filled in when the phone left it out. */
@@ -128,30 +104,6 @@ async function assertOwnRow(client: PoolClient, sql: string, params: unknown[]) 
   if (!rowCount) reject(REASONS.notFound);
 }
 
-/** Never a draft. Rule 2: valid when started_at is before assessment.closes_at, or the student's exception new_closes_at. */
-async function checkAttempt(client: PoolClient, payload: Record<string, unknown>, userId: number) {
-  const { rows } = await client.query<{ allowed: boolean; suspended: boolean; on_time: boolean }>(
-    `SELECT a.status <> 'draft' AND (a.type = 'diagnostic' OR EXISTS (
-               SELECT 1 FROM enrollment e
-                WHERE e.section_id = a.section_id AND e.student_id = $2 AND e.status = 'active')) AS allowed,
-            i.status = 'suspended' AS suspended,
-            (COALESCE(x.new_closes_at, a.closes_at) IS NULL
-             OR $3::timestamp < COALESCE(x.new_closes_at, a.closes_at)) AS on_time
-       FROM assessment a
-       JOIN deck d ON d.deck_id = a.deck_id
-       JOIN subject s ON s.subject_id = d.subject_id
-       JOIN area ar ON ar.area_id = s.area_id
-       JOIN institution i ON i.institution_id = ar.institution_id
-       LEFT JOIN assessment_exception x ON x.assessment_id = a.assessment_id AND x.student_id = $2
-      WHERE a.assessment_id = $1`,
-    [payload.assessment_id, userId, payload.started_at ?? null],
-  );
-  const row = rows[0];
-  if (!row || !row.allowed) reject(REASONS.noAccess);
-  if (row.suspended) reject(REASONS.suspended);
-  if (!payload.started_at || !row.on_time) reject(REASONS.late);
-}
-
 async function assertDeckVisible(client: PoolClient, userId: number, deckId: unknown) {
   const { rowCount } = await client.query(`${VISIBLE_DECKS} SELECT 1 FROM visible_deck WHERE deck_id = $2`, [userId, deckId]);
   if (!rowCount) reject(REASONS.deckNotVisible);
@@ -180,9 +132,8 @@ async function studiableCards(client: PoolClient, userId: number, changes: Chang
 
 type Outcome = { status: 'applied' | 'duplicate'; conflict?: true; serverId?: number };
 
-/** What the replay needs to trust a review: its UUID, the card and an ISO date in UTC of this or the last century. */
+/** What the replay needs to trust a review: its UUID, the card and its date. */
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const REVIEW_DATE = /^(19|20)\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?Z?$/;
 
 async function applyChange(
   client: PoolClient,
@@ -206,7 +157,7 @@ async function applyChange(
     case 'review_log': {
       if (op !== 'insert') reject(REASONS.appendOnly);
       own(payload, 'student_id', userId);
-      if (!UUID.test(String(payload.review_id)) || !REVIEW_DATE.test(String(payload.occurred_at)) || !Number.isInteger(payload.card_id)) {
+      if (!UUID.test(String(payload.review_id)) || !PHONE_DATE.test(String(payload.occurred_at)) || !Number.isInteger(payload.card_id)) {
         reject(REASONS.invalid);
       }
       const status = await insertOnce(client, table, payload);
@@ -241,31 +192,12 @@ async function applyChange(
 
     case 'attempt':
       own(payload, 'student_id', userId);
-      if (op === 'insert') {
-        const exists = await client.query('SELECT 1 FROM attempt WHERE attempt_id = $1', [payload.attempt_id]);
-        if (exists.rowCount) return { status: 'duplicate' };
-        await checkAttempt(client, payload, userId);
-        const { columns, values } = pick(table, payload);
-        await client.query(
-          `INSERT INTO attempt (${columns.join(', ')}, synced_at)
-           VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')}, LOCALTIMESTAMP)`,
-          values,
-        );
-        return { status: 'applied' };
-      }
-      if (op === 'update') {
-        const allowed = ['finished_at', 'mastery_pct', 'grade', 'extra_time_sec'];
-        return { status: await updateOwn(client, table, allowed, 'attempt_id', payload, userId) };
-      }
-      return reject(REASONS.notAllowed);
+      if (op === 'delete') reject(REASONS.notAllowed);
+      return { status: await (op === 'insert' ? addAttempt : updateAttempt)(client, payload, userId) };
 
     case 'answer':
       if (op !== 'insert') reject(REASONS.notAllowed);
-      await assertOwnRow(client, 'SELECT 1 FROM attempt WHERE attempt_id = $1 AND student_id = $2', [
-        payload.attempt_id,
-        userId,
-      ]);
-      return { status: await insertOnce(client, table, payload) };
+      return { status: await addAnswer(client, payload, userId) };
 
     case 'card_state': {
       if (op === 'delete') reject(REASONS.notAllowed);
@@ -353,8 +285,11 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
     const pushed: PushedCards = { reviews: new Map(), states: new Map() };
     // One push at a time per student: two phones at once must not compute a card without each other's reviews.
     await client.query('SELECT 1 FROM app_user WHERE user_id = $1 FOR NO KEY UPDATE', [userId]);
+    const hasAttempts = changes.some((c) => c.table === 'attempt');
     const studiable = await studiableCards(client, userId, changes);
     for (const change of changes) {
+      // The first attempt may come in this same batch, and its result decides whether there is a second one.
+      if (change.table === 'attempt' && isRetake(change.payload)) await gradeAttempts(client, userId);
       await client.query('SAVEPOINT change');
       try {
         const outcome = await applyChange(client, change, userId, pushed, studiable);
@@ -369,6 +304,7 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
         else throw err;
       }
     }
+    if (hasAttempts) await gradeAttempts(client, userId);
     for (const changeId of await recomputeCardStates(client, userId, pushed)) {
       const result = results.find((r) => r.id === changeId && r.status === 'applied');
       if (result) result.conflict = true;
