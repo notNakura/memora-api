@@ -6,6 +6,7 @@ import { requireCompleteProfile } from '../auth/auth.routes.js';
 import type { AuthService } from '../auth/auth.service.js';
 import { parseBody } from '../auth/validation.js';
 import { largeJson } from '../http/large-json.js';
+import { notifyClosing } from '../notices/notices.js';
 import { pullChanges } from './pull.js';
 import { pushChanges } from './push.js';
 
@@ -45,6 +46,7 @@ export function syncRouter(auth: AuthService, pool: Pool): Router {
 
   router.get('/sync/pull', ...allowed, async (req, res) => {
     const { since } = parseBody(pullSchema, { since: req.query.since });
+    await notifyClosing(pool, req.userId!);
     res.json(await pullChanges(pool, req.userId!, since ?? null));
   });
 

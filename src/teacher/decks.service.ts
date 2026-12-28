@@ -9,6 +9,7 @@ import { deckNotVisible } from '../decks/decks.service.js';
 import { visibilityChanged } from '../decks/endorsements.js';
 import { VISIBLE_DECKS } from '../decks/visibility.js';
 import { ApiError } from '../http/errors.js';
+import { notifyEndorsement } from '../notices/notices.js';
 import { type Actor, teacherSection } from './teacher.service.js';
 
 export type Endorsement = {
@@ -116,6 +117,7 @@ export function createTeacherDecksService(pool: Pool) {
           oldValue: { status: 'pending' },
           newValue: { sectionId, name: deck.name, status, comment },
         });
+        await notifyEndorsement(client, deckId, sectionId);
         return rows[0];
       }),
 

@@ -3,6 +3,7 @@
 import type { PoolClient } from 'pg';
 import { reviewedCard } from '../decks/asked-cards.js';
 import { STUDIABLE_CARDS } from '../decks/visibility.js';
+import { notifyGraded } from '../notices/notices.js';
 import { PHONE_DATE, REASONS, reject } from './rejections.js';
 
 type Payload = Record<string, unknown>;
@@ -196,7 +197,10 @@ async function advancePlans(client: PoolClient, userId: number) {
 /** Brings the student's attempts and plans up to date with what has arrived. Returns the attempts it graded. */
 export async function settleAttempts(client: PoolClient, userId: number): Promise<string[]> {
   const graded = await gradeAttempts(client, userId);
-  if (graded.length) await createPlans(client, graded);
+  if (graded.length) {
+    await createPlans(client, graded);
+    await notifyGraded(client, graded);
+  }
   await advancePlans(client, userId);
   return graded;
 }
