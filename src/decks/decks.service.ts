@@ -180,7 +180,7 @@ async function updateCards(client: PoolClient, { userId, scope }: Actor, deck: D
     if (!before) throw invalid(cardError(index, 'cardId', 'ya no está en el mazo.'));
     if (contentOf(before) === contentOf(card)) continue;
     await client.query(
-      `UPDATE card SET type = $2, unit_id = $3, front = $4, back = $5, version = version + 1, updated_at = LOCALTIMESTAMP
+      `UPDATE card SET type = $2, unit_id = $3, front = $4, back = $5, image_id = NULL, version = version + 1, updated_at = LOCALTIMESTAMP
         WHERE card_id = $1`,
       [card.cardId, card.type, card.unitId, card.front, card.back],
     );
@@ -244,8 +244,8 @@ async function copyCards(client: PoolClient, authorId: number, fromDeckId: numbe
        SELECT old_id, nextval(pg_get_serial_sequence('card', 'card_id'))::int AS new_id
          FROM (SELECT card_id AS old_id FROM card WHERE deck_id = $2 AND is_active ORDER BY card_id) c
      ), new_card AS (
-       INSERT INTO card (card_id, deck_id, unit_id, type, front, back, image_url)
-       SELECT p.new_id, $3, c.unit_id, c.type, c.front, c.back, c.image_url FROM pair p JOIN card c ON c.card_id = p.old_id
+       INSERT INTO card (card_id, deck_id, unit_id, type, front, back, image_id)
+       SELECT p.new_id, $3, c.unit_id, c.type, c.front, c.back, c.image_id FROM pair p JOIN card c ON c.card_id = p.old_id
      ), new_option AS (
        INSERT INTO card_option (card_id, text, is_correct)
        SELECT p.new_id, o.text, o.is_correct FROM pair p JOIN card_option o ON o.card_id = p.old_id ORDER BY o.option_id

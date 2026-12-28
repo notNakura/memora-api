@@ -20,6 +20,10 @@ con zod y pruebas con Vitest y Supertest.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
   Corregir una tarjeta que ya se preguntó en una evaluación no cambia esa pregunta ni sus notas.
+- Imágenes de las tarjetas: se suben con `POST /institutions/:id/images` (el archivo es el cuerpo, JPEG o PNG de hasta 1 MB y 2560
+  píxeles por lado) y se descargan con `GET /images/:imageId`, solo quien puede ver un mazo que la usa o la tiene en una evaluación.
+  Se guardan en PostgreSQL sin la ubicación ni los demás datos ocultos de la foto. Hasta 300 imágenes y 50 MB entre los mazos de una
+  persona. Las que ninguna tarjeta usa se borran una vez al día, salvo las subidas en las últimas 24 horas.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
 - Lectura completa, aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
 - Evaluaciones del profesor sobre un mazo asignado a su sección, con una pregunta de cuatro opciones por tarjeta.

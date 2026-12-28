@@ -98,11 +98,14 @@ const PRIVATE_COLUMNS: Record<string, string[]> = { app_user: ['password_hash'],
 
 /**
  * Fields added or replaced: the phone has no app_user row to read the author's name from; a comment is for its author;
+ * a card names the image the phone needs for it, so not the one of a card that is no longer in its deck nor in a question;
  * review_card_id is the card an answer counts for, when the question keeps a copy of how it was;
  * the grade over 20 only leaves when the teacher chose to show it (the mastery always does: the phone computes it too).
  */
 const COMPUTED: Record<string, string> = {
   deck: `jsonb_build_object('author_name', (SELECT ${publicName('u')} FROM app_user u WHERE u.user_id = t.author_id))`,
+  card: `jsonb_build_object('image_id', CASE WHEN t.is_active OR t.card_id IN (SELECT card_id FROM question
+                 WHERE assessment_id IN (SELECT assessment_id FROM my_assessment)) THEN t.image_id END)`,
   deck_endorsement: `jsonb_build_object('comment', CASE WHEN ${ENDORSEMENT_PARTY} THEN t.comment END)`,
   question: `jsonb_build_object('review_card_id', ${reviewedCard('t')})`,
   attempt: `jsonb_build_object('grade', (SELECT CASE WHEN a.show_grade THEN t.grade END

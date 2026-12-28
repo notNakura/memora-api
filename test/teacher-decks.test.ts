@@ -160,7 +160,7 @@ describe('reading a deck before endorsing or assigning it', () => {
     expect(pages).toBe(2);
     expect(read.map((c) => c.front)).toEqual([1, 3, 4, 5, 6, 7].map((n) => `Pregunta ${n}`));
     expect(read[0]).toEqual({
-      ...{ cardId: deck.cards[0].cardId, type: 'basic', front: 'Pregunta 1', back: 'Una fila', imageUrl: null },
+      ...{ cardId: deck.cards[0].cardId, type: 'basic', front: 'Pregunta 1', back: 'Una fila', imageId: null },
       unit: { unitId: 1, number: 1, name: 'Fundamentos de bases de datos' },
       options: options.map((o) => ({ optionId: expect.any(Number), ...o })),
     });

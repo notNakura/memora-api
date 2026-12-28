@@ -31,8 +31,8 @@ export async function keepAskedCards(
   const asked = new Set(rows.map((r) => r.card_id));
   for (const cardId of asked) {
     const { rows: copy } = await client.query<{ card_id: number }>(
-      `INSERT INTO card (deck_id, unit_id, type, front, back, image_url, version, is_active, updated_at)
-       SELECT deck_id, unit_id, type, front, back, image_url, version, FALSE, updated_at FROM card WHERE card_id = $1
+      `INSERT INTO card (deck_id, unit_id, type, front, back, image_id, version, is_active, updated_at)
+       SELECT deck_id, unit_id, type, front, back, image_id, version, FALSE, updated_at FROM card WHERE card_id = $1
        RETURNING card_id`,
       [cardId],
     );
