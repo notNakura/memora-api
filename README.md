@@ -28,6 +28,7 @@ con zod y pruebas con Vitest y Supertest.
 - Calificación de los intentos en el servidor a partir de las opciones elegidas. Un intento vale si empezó antes del
   cierre, aunque llegue después, y la nota solo se envía al estudiante si el profesor decidió mostrarla.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
+  Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
   `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
 

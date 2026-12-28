@@ -20,7 +20,7 @@ import { createSectionsService } from './sections/sections.service.js';
 import { academicRouter } from './academic/index.js';
 import { adminRouter } from './admin/index.js';
 import { assessmentsRouter } from './assessments/index.js';
-import { DECKS_PATH, decksRouter } from './decks/index.js';
+import { decksRouter } from './decks/index.js';
 import { teacherRouter } from './teacher/index.js';
 import { scopedRouter } from './scoping/index.js';
 import { syncRouter } from './sync/sync.routes.js';
@@ -52,8 +52,9 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   app.set('trust proxy', deps.trustProxy ?? config.trustProxy ?? 0);
   // Native apps send no Origin header; browsers (Expo web) are limited to the configured origins.
   app.use(cors({ origin: config.corsOrigins }));
-  app.use(DECKS_PATH, express.json({ limit: '1mb' })); // a deck travels with all its cards
-  app.use('/sync/push', express.json({ limit: '1mb' })); // up to 500 changes per batch
+  // These routers read their own larger bodies, once the session is checked (http/large-json.ts).
+  app.use(syncRouter(auth, pool));
+  app.use(decksRouter({ auth, pool }));
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/health', (_req, res) => {
@@ -67,12 +68,10 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   const joinLimits = createJoinLimiters(rateLimits, deps.now);
   app.use(sectionsRouter(auth, createSectionsService(pool), joinLimits));
   app.use(institutionsRouter(auth, createInstitutionsService(pool), joinLimits));
-  app.use(syncRouter(auth, pool));
   app.use(scopedRouter({ auth, pool }));
   app.use(academicRouter({ auth, pool }));
   app.use(adminRouter({ auth, resets, limits: authLimits, pool }));
   app.use(teacherRouter({ auth, pool }));
-  app.use(decksRouter({ auth, pool }));
   app.use(assessmentsRouter({ auth, pool }));
 
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', 'No encontramos lo que buscas.')));
