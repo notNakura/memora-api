@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { countingAttempt, type GradedAttempt } from '../src/assessments/grades.service.js';
 import { ASSESSMENTS, inHours, type Row, setupAssessments, stored } from './fixtures/assessments.js';
-import { answersOf, phoneOf } from './fixtures/attempts.js';
+import { answersOf, attemptChanges, phoneOf } from './fixtures/attempts.js';
 
 const [LUIS, CARLA] = [3, 4];
 let t: Awaited<ReturnType<typeof setupAssessments>>;
@@ -67,6 +67,18 @@ it('marks what arrived after the closing date, unless the student had a later on
   const { body } = await get(exam.assessmentId);
   expect(studentOf(body, LUIS).attempts).toMatchObject([{ isLateSync: true, grade: 20 }]);
   expect(studentOf(body, CARLA)).toMatchObject({ newClosesAt: stored(newClosesAt), attempts: [{ isLateSync: false }] });
+});
+
+it('marks an attempt whose start arrived before the closing date and whose end arrived after it', async () => {
+  const exam = await phone.publish(deck.deckId);
+  const changes = attemptChanges(exam, { answers: answersOf(6, true) });
+  await phone.push(t.luis, changes.slice(0, 1));
+  await phone.present(t.carla, exam, { answers: answersOf(6, true) });
+  expect((await t.send('post', `${ASSESSMENTS}/${exam.assessmentId}/close`, t.maria)).status).toBe(200);
+  await phone.push(t.luis, changes.slice(1));
+  const { body } = await get(exam.assessmentId);
+  expect(studentOf(body, LUIS).attempts).toMatchObject([{ grade: 20, isLateSync: true }]);
+  expect(studentOf(body, CARLA).attempts).toMatchObject([{ grade: 20, isLateSync: false }]);
 });
 
 it('exports one line per student that Excel opens in Spanish and never runs as a formula', async () => {

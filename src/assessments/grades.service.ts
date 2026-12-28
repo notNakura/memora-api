@@ -11,7 +11,7 @@ export type GradedAttempt = {
   /** Over 20. The teacher always sees it, whatever the assessment shows to the student. */
   grade: number;
   finishedAt: string;
-  /** It reached the server after the closing date, and it is valid because it started before (RNF-11). */
+  /** Its end reached the server after the closing date in force now; it is valid because it started before (RNF-11). */
   isLateSync: boolean;
 };
 
@@ -71,7 +71,7 @@ export const countingAttempt = (attempts: GradedAttempt[]): GradedAttempt | null
 
 const cell = (value: string) => {
   // A spreadsheet runs what starts like a formula, and the names are written by the students.
-  const text = /^\s*[=+\-@]|^[\t\r]/.test(value) ? `'${value}` : value;
+  const text = /^\s*[=+\-@＝＋－＠]|^[\t\r]/.test(value) ? `'${value}` : value;
   return /[";\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
 /** As Excel reads it in Spanish: BOM, semicolons and decimal comma. */

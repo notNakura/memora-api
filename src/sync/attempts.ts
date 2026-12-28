@@ -63,6 +63,7 @@ export const isRetake = (payload: Payload) => payload.attempt_number === 2;
 /**
  * Ends the attempt, or only records the extra time while it goes on. Once finished nothing changes it. An end before the
  * start means the clock of the phone was set back meanwhile: the attempt ends when it started, so it is still graded.
+ * synced_at is when its end arrived, or its start while it goes on.
  */
 export async function updateAttempt(client: PoolClient, payload: Payload, userId: number): Promise<Status> {
   const finishedAt = payload.finished_at ?? null;
@@ -75,7 +76,8 @@ export async function updateAttempt(client: PoolClient, payload: Payload, userId
   if (rows[0].finished) return 'duplicate';
   await client.query(
     `UPDATE attempt SET finished_at = CASE WHEN $2::timestamp < started_at THEN started_at ELSE $2::timestamp END,
-            extra_time_sec = COALESCE($3, extra_time_sec) WHERE attempt_id = $1`,
+            extra_time_sec = COALESCE($3, extra_time_sec),
+            synced_at = CASE WHEN $2::timestamp IS NULL THEN synced_at ELSE LOCALTIMESTAMP END WHERE attempt_id = $1`,
     [payload.attempt_id, finishedAt, payload.extra_time_sec ?? null],
   );
   return 'applied';
