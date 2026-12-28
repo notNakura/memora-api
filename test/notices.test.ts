@@ -1,5 +1,5 @@
 // Notices about assessments, grades and endorsements (CU-30, RF-51). People and sections: test/fixtures/assessments.ts.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { localMoment } from '../src/sync/local-day.js';
 import { ASSESSMENTS, inHours, type Row, setupAssessments } from './fixtures/assessments.js';
 import { answersOf, attemptChanges, phoneOf } from './fixtures/attempts.js';
@@ -208,4 +208,19 @@ describe('an endorsement', () => {
     await t.query(`UPDATE enrollment SET status = 'active', ended_at = NULL WHERE student_id = 3`);
     expect(await notices('endorsement_update')).toHaveLength(1);
   });
+});
+
+it('a failure creating the closing notice does not stop the download', async () => {
+  await exam({ closesAt: inHours(20) });
+  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  await t.query(`ALTER TABLE notification ADD CONSTRAINT no_closing CHECK (type <> 'assessment_closing') NOT VALID`);
+  try {
+    expect((await t.send('get', '/sync/pull', t.luis)).status).toBe(200);
+    expect(log).toHaveBeenCalledWith('Closing notices failed:', expect.anything());
+  } finally {
+    await t.query('ALTER TABLE notification DROP CONSTRAINT no_closing');
+    log.mockRestore();
+  }
+  expect((await t.send('get', '/sync/pull', t.luis)).status).toBe(200);
+  expect(await told('assessment_closing')).toEqual([LUIS]);
 });
