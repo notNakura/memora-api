@@ -7,6 +7,16 @@ const EVER_TAUGHT = (user: string) => `(s.teacher_id = ${user} OR EXISTS (
          AND ${user}::text IN (l.old_value::jsonb ->> 'teacherId', l.new_value::jsonb ->> 'teacherId')))`;
 
 /**
+ * The membership or enrollment was active at some point. Asking to join again turns an ended row into pending (and
+ * into rejected if nobody approves it), so its status alone forgets it: the log keeps who left, was removed or was
+ * approved. Whoever only was invited, pending or rejected has no such entry.
+ */
+const EVER_ACTIVE = (table: 'membership' | 'enrollment', status: string, recordId: string, ended: string) =>
+  `(${status} IN ('active', ${ended}) OR EXISTS (
+      SELECT 1 FROM audit_log l WHERE l.table_name = '${table}' AND l.record_id = ${recordId}
+         AND 'active' IN (l.old_value::jsonb ->> 'status', l.new_value::jsonb ->> 'status')))`;
+
+/**
  * CTEs with $1 = the caller. Every row hangs from the institutions where they have an active membership.
  * `visible_deck`: their own decks, and those of others that are not private when the whole institution sees them,
  * they are assigned to one of the caller's sections, or author and caller share a section of that subject.
@@ -14,12 +24,14 @@ const EVER_TAUGHT = (user: string) => `(s.teacher_id = ${user} OR EXISTS (
  * since: what the caller may have seen at some point.
  */
 const deckScope = (ever: boolean) => {
-  const member = ever ? `IN ('active', 'removed')` : `= 'active'`;
-  const enrolled = ever ? `IN ('active', 'left', 'removed')` : `= 'active'`;
+  const member = ever ? EVER_ACTIVE('membership', 'm.status', 'm.membership_id::text', `'removed'`) : `m.status = 'active'`;
+  const enrolled = ever
+    ? EVER_ACTIVE('enrollment', 'e.status', `e.section_id || '-' || e.student_id`, `'left', 'removed'`)
+    : `e.status = 'active'`;
   const teaches = ever ? EVER_TAUGHT : (user: string) => `s.teacher_id = ${user}`;
   return `
 WITH my_inst AS (
-  SELECT DISTINCT institution_id FROM membership WHERE user_id = $1 AND status ${member}
+  SELECT DISTINCT m.institution_id FROM membership m WHERE m.user_id = $1 AND ${member}
 ),
 my_area AS (SELECT area_id FROM area WHERE institution_id IN (SELECT institution_id FROM my_inst)),
 my_subject AS (SELECT subject_id FROM subject WHERE area_id IN (SELECT area_id FROM my_area)),
@@ -27,7 +39,7 @@ my_section AS (
   SELECT s.section_id FROM section s
   WHERE s.subject_id IN (SELECT subject_id FROM my_subject)
     AND (${teaches('$1')} OR EXISTS (
-      SELECT 1 FROM enrollment e WHERE e.section_id = s.section_id AND e.student_id = $1 AND e.status ${enrolled}))
+      SELECT 1 FROM enrollment e WHERE e.section_id = s.section_id AND e.student_id = $1 AND ${enrolled}))
 ),
 visible_deck AS (
   SELECT d.deck_id FROM deck d
@@ -40,7 +52,7 @@ visible_deck AS (
         WHERE s.subject_id = d.subject_id AND s.section_id IN (SELECT section_id FROM my_section)
           AND (${teaches('d.author_id')} OR EXISTS (
             SELECT 1 FROM enrollment e
-            WHERE e.section_id = s.section_id AND e.student_id = d.author_id AND e.status ${enrolled}))))))
+            WHERE e.section_id = s.section_id AND e.student_id = d.author_id AND ${enrolled}))))))
 )`;
 };
 

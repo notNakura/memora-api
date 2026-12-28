@@ -430,6 +430,20 @@ describe('POST /sections/:sectionId/leave', () => {
       expect(await membershipRows(student.id)).toEqual([
         { institution_id: s.institutionId, role: 'student', status: 'active' },
       ]);
+      const audits = await ctx.pool.query(
+        'SELECT institution_id, action, table_name, record_id, old_value, new_value FROM audit_log WHERE user_id = $1',
+        [student.id],
+      );
+      expect(audits.rows).toEqual([
+        {
+          institution_id: s.institutionId,
+          action: 'enrollment_left',
+          table_name: 'enrollment',
+          record_id: `${s.sectionId}-${student.id}`,
+          old_value: JSON.stringify({ status }),
+          new_value: JSON.stringify({ status: 'left' }),
+        },
+      ]);
     },
   );
 
@@ -453,6 +467,7 @@ describe('POST /sections/:sectionId/leave', () => {
     }
     expect(await enrollmentRow(s.sectionId, student.id)).toEqual({ status: 'removed', ended: true });
     expect(await enrollmentRow(s.sectionId, other.id)).toEqual({ status: 'active', ended: false });
+    expect((await ctx.pool.query('SELECT 1 FROM audit_log WHERE user_id = $1', [student.id])).rows).toEqual([]);
   });
 
   it('validates the section id and requires a complete profile', async () => {

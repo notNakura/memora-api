@@ -216,6 +216,149 @@ describe('progress made offline before losing the deck', () => {
   });
 });
 
+// Joining again reuses the ended row: it becomes pending, and rejected when nobody approves it.
+describe('progress made offline before asking to join again', () => {
+  const INSTITUTION = 'UNERGK26'; // approval mode, like SECTION below
+  const SECTION = 'SK3A26';
+  const statusOf = async (person: Person) => {
+    const [row] = await q(
+      `SELECT m.status AS member, (SELECT status FROM enrollment WHERE student_id = $1 AND section_id = 1) AS enrolled
+         FROM membership m WHERE m.user_id = $1 AND m.role = 'student'`,
+      [person.id],
+    );
+    return [row.member, row.enrolled];
+  };
+  const membershipId = async (person: Person) =>
+    (await q(`SELECT membership_id FROM membership WHERE user_id = $1 AND role = 'student'`, [person.id]))[0].membership_id;
+  const leave = (person: Person) => ok(send('post', '/sections/1/leave', person.accessToken));
+  const joinSection = (person: Person) => ok(send('post', '/sections/join', person.accessToken, { code: SECTION }));
+  const joinInstitution = (person: Person) =>
+    ok(send('post', '/institutions/join', person.accessToken, { code: INSTITUTION, role: 'student' }));
+  const member = async (person: Person, action: 'remove' | 'reinstate') =>
+    ok(send('post', `/admin/institutions/1/members/${await membershipId(person)}/${action}`, pedro));
+  const decideSection = (person: Person, decision: 'approve' | 'reject') =>
+    ok(send('post', '/institutions/1/teacher/sections/1/requests/decision', maria, { decision, studentIds: [person.id] }));
+  const decideInstitution = async (person: Person, decision: 'approve' | 'reject') =>
+    ok(send('post', '/admin/institutions/1/requests/decide', pedro, { decision, membershipIds: [await membershipId(person)] }));
+
+  /** A deck of each way of reaching the phone: assigned, in an assessment, and seen by the whole institution. */
+  let assigned: TestDeck;
+  let assessed: TestDeck;
+  let shared: TestDeck;
+  beforeAll(async () => {
+    [assigned, assessed, shared] = [await newDeck(5, 'section'), await newDeck(2, 'private'), await newDeck(5, 'institution')];
+    await q('INSERT INTO deck_assignment (deck_id, section_id) VALUES ($1, 1)', [assigned.deckId]);
+    await newAssessment(assessed.deckId, 'published', assessed.cardId);
+    await q(`UPDATE section SET join_mode = 'approval', code_expires_at = NULL WHERE section_id = 1`);
+  });
+
+  /** Each deck is pushed by itself: progress in one never vouches for another. */
+  const expectAllAccepted = async (person: Person) => {
+    for (const deck of [assigned, assessed, shared]) await expectAccepted(person, deck);
+  };
+  const expectAllRejected = async (person: Person, decks: TestDeck[]) => {
+    for (const { cardId } of decks) expect(await push(person, [review(cardId)])).toEqual([NOT_YOURS]);
+  };
+
+  it('accepts it after leaving the section, whatever happens to the new request', async () => {
+    const [waiting, rejected, approved, leftAgain] = [await newStudent(), await newStudent(), await newStudent(), await newStudent()];
+    for (const person of [waiting, rejected, approved, leftAgain]) {
+      await leave(person);
+      await joinSection(person);
+      expect(await statusOf(person)).toEqual(['active', 'pending']);
+    }
+    await decideSection(rejected, 'reject');
+    await decideSection(approved, 'approve');
+    await leave(leftAgain);
+    await joinSection(leftAgain);
+    expect(await statusOf(rejected)).toEqual(['active', 'rejected']);
+    for (const person of [waiting, rejected, approved, leftAgain]) await expectAllAccepted(person);
+  });
+
+  it('accepts it after being removed from the institution, whatever happens to the new request', async () => {
+    const [waiting, rejected, reinstated] = [await newStudent(), await newStudent(), await newStudent()];
+    for (const person of [waiting, rejected, reinstated]) await member(person, 'remove');
+    for (const person of [waiting, rejected]) await joinInstitution(person);
+    await member(reinstated, 'reinstate');
+    expect(await statusOf(waiting)).toEqual(['pending', 'active']);
+    await decideInstitution(rejected, 'reject');
+    expect(await statusOf(rejected)).toEqual(['rejected', 'active']);
+    for (const person of [waiting, rejected, reinstated]) await expectAllAccepted(person);
+  });
+
+  it('accepts it after leaving the section and being removed from the institution', async () => {
+    const student = await newStudent();
+    await leave(student);
+    await member(student, 'remove');
+    await joinSection(student);
+    expect(await statusOf(student)).toEqual(['pending', 'pending']);
+    await expectAllAccepted(student);
+  });
+
+  it('accepts it when the teacher invites the student again', async () => {
+    const student = await newStudent();
+    await q(`UPDATE app_user SET national_id = 'V-31999001' WHERE user_id = $1`, [student.id]);
+    await leave(student);
+    await member(student, 'remove');
+    await joinInstitution(student); // waiting for the institution, so the roster only invites them
+    const [{ email }] = await q('SELECT email FROM app_user WHERE user_id = $1', [student.id]);
+    const csv = `cedula,nombres,apellidos,correo\nV-31999001,Ana,Torres,${email}`;
+    await ok(request(ctx.app).post('/institutions/1/teacher/sections/1/roster').set('Authorization', `Bearer ${maria}`).type('text/csv').send(csv));
+    expect(await statusOf(student)).toEqual(['pending', 'invited']);
+    await expectAllAccepted(student);
+  });
+
+  it('accepts a section deck whose author left and asked to join again', async () => {
+    const [student, author] = [await newStudent(), await newStudent()];
+    const deck = await newDeck(author.id, 'section');
+    await leave(author);
+    await joinSection(author);
+    await expectAccepted(student, deck);
+  });
+
+  it('keeps rejecting who was never accepted in the section', async () => {
+    const [waiting, rejected, invited, askedTwice] = [
+      await newStudent(null), await newStudent(null), await newStudent(null), await newStudent(null),
+    ];
+    for (const person of [waiting, rejected, askedTwice]) await joinSection(person);
+    await decideSection(rejected, 'reject');
+    await q(`INSERT INTO enrollment (section_id, student_id, status) VALUES (1, $1, 'invited')`, [invited.id]);
+    await leave(askedTwice); // a request withdrawn is not a stay
+    await joinSection(askedTwice);
+    expect(await Promise.all([waiting, rejected, invited, askedTwice].map(statusOf))).toEqual(
+      ['pending', 'rejected', 'invited', 'pending'].map((enrolled) => ['active', enrolled]),
+    );
+    for (const person of [waiting, rejected, invited, askedTwice]) await expectAllRejected(person, [assigned, assessed]);
+  });
+
+  it('keeps rejecting who was never accepted in the institution', async () => {
+    const invited = await newStudent(null, 'invited');
+    const people = [await signUpComplete(ctx), await signUpComplete(ctx), await newStudent(null, 'invited')];
+    const [waiting, rejected, uninvited] = people;
+    for (const person of [waiting, rejected]) await joinInstitution(person);
+    await decideInstitution(rejected, 'reject');
+    await member(uninvited, 'remove'); // an invitation withdrawn is not a stay
+    await joinInstitution(uninvited);
+    expect((await Promise.all(people.map(statusOf))).map(([m]) => m)).toEqual(['pending', 'rejected', 'pending']);
+    for (const person of people) await expectAllRejected(person, [assigned, assessed, shared]);
+    // Someone only invited has not finished signing up: the route answers before looking at the cards.
+    const body = { device: 'Prueba', changes: [{ id: 1, op: 'insert', recordId: '1', ...review(shared.cardId) }] };
+    expect((await send('post', '/sync/push', invited.accessToken, body)).status).toBe(403);
+  });
+
+  it('does not let them read the decks while they wait', async () => {
+    const student = await newStudent();
+    const downloaded = async () => {
+      const res = await request(ctx.app).get('/sync/pull').set('Authorization', `Bearer ${student.accessToken}`);
+      return res.body.tables.deck.map((d: Row) => d.deck_id);
+    };
+    expect(await downloaded()).toEqual(expect.arrayContaining([assigned.deckId, assessed.deckId]));
+    await leave(student);
+    await joinSection(student);
+    expect(await downloaded()).toEqual([]);
+  });
+});
+
 describe('large bodies', () => {
   const routes = [
     ['post', '/sync/push', 'application/json'],
