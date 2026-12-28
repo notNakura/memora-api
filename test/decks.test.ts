@@ -1,0 +1,171 @@
+// Deck editor (RF-05, RF-07): /institutions/:institutionId/decks and what /sync/pull delivers.
+// Sample data: María (2) teaches Sección 1 of SI3 (subject 1); Luis (3) and Carla (4) are enrolled in it.
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createTokenService } from '../src/auth/tokens.js';
+import { createTestContext, signUpComplete } from './helpers.js';
+
+type Row = Record<string, any>;
+let ctx: Awaited<ReturnType<typeof createTestContext>>;
+let maria: string;
+let luis: string;
+let carla: string;
+/** Student of institution 1 in Sección 2 of the same subject. */
+let otherSection: { id: number; accessToken: string };
+
+const tokenOf = async (userId: number) => {
+  const { rows } = await ctx.pool.query('SELECT password_hash FROM app_user WHERE user_id = $1', [userId]);
+  const tokens = createTokenService(ctx.config.jwtSecret, { access: '15m', refresh: '30d' });
+  return (await tokens.issue(userId, rows[0].password_hash)).accessToken;
+};
+const create = (token: string, body: object, institutionId = 1) =>
+  request(ctx.app).post(`/institutions/${institutionId}/decks`).set('Authorization', `Bearer ${token}`).send(body);
+const pull = async (token: string) =>
+  (await request(ctx.app).get('/sync/pull').set('Authorization', `Bearer ${token}`)).body.tables as Record<string, Row[]>;
+const count = async (sql: string, params: unknown[] = []) => (await ctx.pool.query(sql, params)).rowCount;
+
+const basic = {
+  type: 'basic',
+  front: '¿Qué es una tupla?',
+  back: 'Una fila',
+  unitId: 1,
+  options: [
+    { text: 'Una fila', isCorrect: true },
+    { text: 'Una columna', isCorrect: false },
+    { text: 'Un índice', isCorrect: false },
+  ],
+};
+const cloze = { type: 'cloze', front: 'Una clave ____ apunta a otra tabla.', back: 'foránea' };
+const ordering = { type: 'ordering', front: 'Ordena el diseño', back: 'Conceptual|Lógico|Físico' };
+const deck = { subjectId: 1, name: 'Relacional', description: 'Repaso', visibility: 'private', cards: [basic, cloze, ordering] };
+
+beforeAll(async () => {
+  ctx = await createTestContext();
+  [maria, luis, carla] = await Promise.all([2, 3, 4].map(tokenOf));
+  otherSection = await signUpComplete(ctx);
+  await ctx.pool.query(
+    `INSERT INTO membership (user_id, institution_id, role) VALUES (${otherSection.id}, 1, 'student');
+     INSERT INTO section (subject_id, term_id, teacher_id, name, join_code) VALUES (1, 1, NULL, 'Sección 2', 'SK3B27');
+     INSERT INTO enrollment (section_id, student_id) VALUES (2, ${otherSection.id});
+     INSERT INTO subject (area_id, code, name) VALUES (3, 'ING1', 'Inglés 1');`,
+  );
+});
+afterAll(() => ctx.close());
+
+describe('POST /institutions/:institutionId/decks', () => {
+  it('creates the deck, its cards in order, their options and the Nueva state of the author', async () => {
+    const res = await create(luis, deck);
+    expect(res.status).toBe(201);
+    expect(res.body.deck).toMatchObject({ subjectId: 1, name: 'Relacional', description: 'Repaso', visibility: 'private' });
+    expect(res.body.deck.cards).toMatchObject([
+      { ...basic, version: 1 },
+      { ...cloze, unitId: null, options: [] },
+      { ...ordering, options: [] },
+    ]);
+    const cardIds = res.body.deck.cards.map((c: Row) => c.cardId);
+    const states = await ctx.pool.query('SELECT student_id, status FROM card_state WHERE card_id = ANY($1)', [cardIds]);
+    expect(states.rows).toEqual(cardIds.map(() => ({ student_id: 3, status: 'new' })));
+
+    const mine = await pull(luis);
+    expect(mine.deck.map((d) => d.deck_id)).toContain(res.body.deck.deckId);
+    expect(mine.card.filter((c) => c.deck_id === res.body.deck.deckId)).toHaveLength(3);
+    expect(mine.card_option.filter((o) => o.card_id === cardIds[0])).toHaveLength(3);
+  });
+
+  it('names the card with the error in Spanish and saves nothing', async () => {
+    const before = await count('SELECT 1 FROM deck');
+    const res = await create(maria, {
+      ...deck,
+      name: ' ',
+      cards: [
+        basic,
+        { ...basic, back: '' },
+        { ...cloze, front: 'Sin espacio' },
+        { ...ordering, back: 'Un paso' },
+        { ...basic, options: basic.options.map((o) => ({ ...o, isCorrect: true })) },
+        { ...basic, type: 'image_occlusion' },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error.fields).toMatchObject({
+      name: 'Escribe el nombre del mazo.',
+      'cards.1.back': 'Tarjeta 2: falta el reverso.',
+      'cards.2.front': 'Tarjeta 3: marca el espacio por completar con ____.',
+      'cards.3.back': 'Tarjeta 4: escribe al menos dos pasos separados por | y sin pasos vacíos.',
+      'cards.4.options': 'Tarjeta 5: marca una sola opción correcta.',
+      'cards.5.type': 'Tarjeta 6: las tarjetas de imagen con zonas tapadas todavía no están disponibles.',
+    });
+    const unit = await create(maria, { ...deck, cards: [basic, { ...basic, unitId: 999 }] });
+    expect(unit.body.error.fields).toEqual({ 'cards.1.unitId': 'Tarjeta 2: la unidad no es de la materia del mazo.' });
+    expect((await create(maria, { ...deck, cards: [] })).body.error.fields.cards).toBe('Agrega al menos una tarjeta.');
+    expect(await count('SELECT 1 FROM deck')).toBe(before);
+  });
+
+  it('accepts a full deck of 500 cards, larger than the usual request limit', async () => {
+    const cards = Array.from({ length: 500 }, (_, i) => ({ ...basic, front: `${i} ${'x'.repeat(300)}` }));
+    const res = await create(maria, { ...deck, cards });
+    expect(res.status).toBe(201);
+    expect(res.body.deck.cards.map((c: Row) => c.front)).toEqual(cards.map((c) => c.front));
+  });
+
+  it('requires a subject of the caller and an active student or teacher membership', async () => {
+    // Anatomía (2): same institution, no section of Luis. Inglés 1 (3): another institution.
+    for (const subjectId of [2, 3, 999]) {
+      const res = await create(luis, { ...deck, subjectId });
+      expect(res.status).toBe(400);
+      expect(res.body.error.fields).toHaveProperty('subjectId');
+    }
+    expect((await create(carla, deck, 2)).body.error.code).toBe('NOT_A_MEMBER');
+    expect((await create(await tokenOf(8), deck)).body.error.code).toBe('NOT_A_MEMBER'); // pending
+    expect((await create(await tokenOf(1), deck)).body.error.code).toBe('ROLE_REQUIRED'); // only administrator
+  });
+});
+
+describe('visibility in /sync/pull', () => {
+  const sees = async (token: string, deckId: number) => {
+    const t = await pull(token);
+    const seen = t.deck.some((d) => d.deck_id === deckId);
+    expect(t.card.some((c) => c.deck_id === deckId)).toBe(seen);
+    return seen;
+  };
+
+  it('delivers a studied deck only to the people its visibility reaches', async () => {
+    const outsider = await signUpComplete(ctx);
+    const reach: Record<string, boolean[]> = {};
+    for (const visibility of ['private', 'section', 'institution']) {
+      const { deckId } = (await create(carla, { ...deck, visibility })).body.deck;
+      await ctx.pool.query('INSERT INTO deck_subscription (student_id, deck_id) SELECT unnest($1::int[]), $2', [
+        [3, otherSection.id, outsider.id],
+        deckId,
+      ]);
+      reach[visibility] = [];
+      for (const token of [carla, luis, otherSection.accessToken, outsider.accessToken]) {
+        reach[visibility].push(await sees(token, deckId));
+      }
+    }
+    // Author, same section, another section of the subject, another institution.
+    expect(reach).toEqual({
+      private: [true, false, false, false],
+      section: [true, true, false, false],
+      institution: [true, true, true, false],
+    });
+  });
+
+  it('delivers an assigned section deck to that section, even if its author is not in it', async () => {
+    const { deckId } = (await create(maria, { ...deck, visibility: 'section' })).body.deck;
+    expect(await sees(otherSection.accessToken, deckId)).toBe(false);
+    await ctx.pool.query('INSERT INTO deck_assignment (deck_id, section_id) VALUES ($1, 2)', [deckId]);
+    expect(await sees(otherSection.accessToken, deckId)).toBe(true);
+    expect(await sees(luis, deckId)).toBe(false); // neither subscribed nor assigned to Sección 1
+  });
+});
+
+describe('suspended institution', () => {
+  it('is read-only: nothing is created and the decks are still delivered', async () => {
+    const { deckId } = (await create(luis, deck)).body.deck;
+    await ctx.pool.query(`UPDATE institution SET status = 'suspended' WHERE institution_id = 1`);
+    expect((await create(luis, deck)).body.error.code).toBe('INSTITUTION_SUSPENDED');
+    expect((await pull(luis)).deck.some((d) => d.deck_id === deckId)).toBe(true);
+    await ctx.pool.query(`UPDATE institution SET status = 'active' WHERE institution_id = 1`);
+  });
+});

@@ -24,12 +24,20 @@ my_section AS (
     AND (s.teacher_id = $1 OR EXISTS (
       SELECT 1 FROM enrollment e WHERE e.section_id = s.section_id AND e.student_id = $1 AND e.status = 'active'))
 ),
+-- What the caller studies (subscribed or assigned), only while its visibility reaches them (RF-07): the whole
+-- institution, or for a section deck the sections it is assigned to and those of its author in that subject.
 my_deck AS (
   SELECT d.deck_id FROM deck d
   WHERE d.subject_id IN (SELECT subject_id FROM my_subject) AND NOT d.is_deleted
-    AND (d.author_id = $1 OR (NOT d.is_hidden AND (
-      d.deck_id IN (SELECT deck_id FROM deck_subscription WHERE student_id = $1)
-      OR d.deck_id IN (SELECT deck_id FROM deck_assignment WHERE section_id IN (SELECT section_id FROM my_section)))))
+    AND (d.author_id = $1 OR (NOT d.is_hidden AND d.visibility <> 'private' AND (
+      d.deck_id IN (SELECT deck_id FROM deck_assignment WHERE section_id IN (SELECT section_id FROM my_section))
+      OR (d.deck_id IN (SELECT deck_id FROM deck_subscription WHERE student_id = $1)
+          AND (d.visibility = 'institution' OR EXISTS (
+            SELECT 1 FROM section s
+            WHERE s.subject_id = d.subject_id AND s.section_id IN (SELECT section_id FROM my_section)
+              AND (s.teacher_id = d.author_id OR EXISTS (
+                SELECT 1 FROM enrollment e
+                WHERE e.section_id = s.section_id AND e.student_id = d.author_id AND e.status = 'active'))))))))
 ),
 my_assessment AS (
   SELECT a.assessment_id, a.deck_id FROM assessment a
