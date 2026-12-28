@@ -582,7 +582,7 @@ export function createTeacherService(pool: Pool) {
             );
             if (decision === 'approve') {
               await upsertMembership(client, studentId, actor.institutionId, 'student', 'active');
-              await notify(client, studentId, 'Solicitud aprobada', `Ya estás en ${place}.`, 'inicio');
+              await notify(client, studentId, 'Solicitud aprobada', `Ya estás en ${place}.`, `inicio/institucion/${actor.institutionId}`);
             } else {
               await notify(client, studentId, 'Solicitud rechazada', `Tu solicitud para ${place} no fue aprobada.`, null);
             }

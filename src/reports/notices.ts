@@ -23,7 +23,7 @@ export async function notifyReport(client: PoolClient, reportId: number) {
             'Reportaron la tarjeta «' || ${shortFront('c')} || '» del mazo «' || left(d.name, 60) || '»: ' ||
               CASE r.reason WHEN 'missing_answer' THEN 'falta una respuesta válida' WHEN 'wrong_answer' THEN 'la respuesta es incorrecta'
                             WHEN 'confusing' THEN 'la pregunta es confusa' ELSE 'contenido inapropiado' END || '.',
-            CASE WHEN x.is_admin AND ${moderated} THEN 'moderacion' WHEN x.has_list THEN 'reportes?tarjeta=' || c.card_id END
+            CASE WHEN x.is_admin AND ${moderated} THEN 'moderacion/institucion/' || a.institution_id WHEN x.has_list THEN 'reportes?tarjeta=' || c.card_id END
        FROM error_report r
        JOIN card c ON c.card_id = r.card_id
        JOIN deck d ON d.deck_id = c.deck_id AND NOT d.is_deleted

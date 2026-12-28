@@ -206,10 +206,10 @@ describe('POST /sections/join', () => {
     ]);
     const forAdmin = await notificationRows(s.adminId);
     expect(forAdmin).toEqual([
-      { type: 'join_request', title: expect.any(String), body: expect.stringContaining('Rita Mora'), link: 'usuarios' },
+      { type: 'join_request', title: expect.any(String), body: expect.stringContaining('Rita Mora'), link: `usuarios/institucion/${s.institutionId}` },
     ]);
     expect(await notificationRows(teacher.id)).toEqual([
-      { type: 'join_request', title: expect.any(String), body: expect.stringContaining('Rita Mora'), link: 'solicitudes' },
+      { type: 'join_request', title: expect.any(String), body: expect.stringContaining('Rita Mora'), link: `solicitudes/seccion/${s.sectionId}` },
     ]);
     expect(await notificationRows(student.id)).toEqual([]);
   });

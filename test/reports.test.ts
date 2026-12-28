@@ -127,7 +127,7 @@ describe('a new report', () => {
 
   it('also tells the administrators of the institution when it is inappropriate, unless the deck is private', async () => {
     await report(t.luis, 4, 'inappropriate');
-    expect((await notices()).map((n) => [n.user_id, n.link])).toEqual([[1, 'moderacion'], [4, 'reportes?tarjeta=4']]);
+    expect((await notices()).map((n) => [n.user_id, n.link])).toEqual([[1, 'moderacion/institucion/1'], [4, 'reportes?tarjeta=4']]);
     await t.query(`UPDATE deck SET visibility = 'private' WHERE deck_id = 2`);
     await report(t.carla, 4, 'inappropriate'); // her own card: nobody else can see it
     await t.query(`UPDATE deck SET visibility = 'section' WHERE deck_id = 2`);
@@ -141,7 +141,7 @@ describe('a new report', () => {
       return (await notices()).filter((n) => n.user_id === 4).map((n) => n.link);
     };
     await t.query(`INSERT INTO membership (user_id, institution_id, role) VALUES (4, 1, 'institution_admin')`);
-    expect(await link('inappropriate')).toEqual(['moderacion']); // the author cannot dismiss it from the list
+    expect(await link('inappropriate')).toEqual(['moderacion/institucion/1']); // the author cannot dismiss it from the list
     expect(await link('confusing')).toEqual(['reportes?tarjeta=4']);
     // Without another role the list of reports answers ROLE_REQUIRED.
     await t.query(`UPDATE membership SET status = 'removed' WHERE user_id = 4 AND role = 'student'`);

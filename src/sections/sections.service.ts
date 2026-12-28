@@ -160,8 +160,8 @@ export function createSectionsService(pool: Pool) {
             const name = await displayName(client, userId);
             const admins = await institutionAdminIds(client, s.institution_id);
             const recipients = [
-              ...(s.teacher_id === null ? [] : [{ userId: s.teacher_id, link: 'solicitudes' }]),
-              ...admins.map((id) => ({ userId: id, link: 'usuarios' })),
+              ...(s.teacher_id === null ? [] : [{ userId: s.teacher_id, link: `solicitudes/seccion/${s.section_id}` }]),
+              ...admins.map((id) => ({ userId: id, link: `usuarios/institucion/${s.institution_id}` })),
             ];
             await notifyJoinRequest(
               client,
