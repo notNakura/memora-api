@@ -2,6 +2,7 @@
 // Only the "Se crean en el teléfono y se suben" tables are accepted. The whole batch runs in one transaction;
 // each change has its own savepoint so a rejected change never undoes the others.
 import type { Pool, PoolClient } from 'pg';
+import { awardBadges, unitGuard } from '../badges/badges.js';
 import { withTransaction } from '../db.js';
 import { reviewedCard } from '../decks/asked-cards.js';
 import { STUDIABLE_CARDS, VISIBLE_DECKS } from '../decks/visibility.js';
@@ -310,16 +311,45 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
     // One push at a time per student: two phones at once must not compute a card without each other's reviews.
     await client.query('SELECT 1 FROM app_user WHERE user_id = $1 FOR NO KEY UPDATE', [userId]);
     const settle = async () => pushed.graded.push(...(await settleAttempts(client, userId)));
+    /** Everything so far, as if it had come in its own batch. The states are compared at the end, with all the reviews. */
+    const settleSoFar = async () => {
+      await settle();
+      await recomputeCardStates(client, userId, { ...pushed, states: new Map() });
+      pushed.reviews.clear();
+      pushed.graded = [];
+    };
+    /** Without them the reviews are still worth saving; the next sync tries again. */
+    const award = async () => {
+      await client.query('SAVEPOINT badges');
+      try {
+        await awardBadges(client, userId);
+      } catch (err) {
+        console.error('Badges failed:', err);
+        await client.query('ROLLBACK TO SAVEPOINT badges');
+      }
+      await client.query('RELEASE SAVEPOINT badges');
+    };
     const studiable = await studiableCards(client, userId, changes);
+    const canUndoUnit = unitGuard(client, userId, changes, studiable);
+    let hasReviews = false;
+    /** Whether a badge may be waiting: at first, from before this batch, because the phone sends before it downloads. */
+    let mayOweBadges = true;
     for (const change of changes) {
       // The first attempt and the reviews of its plan may come in this same batch, and they decide whether there is a second.
       if (change.table === 'attempt' && isRetake(change.payload)) await settle();
+      if ((await canUndoUnit(change)) && (mayOweBadges || pushed.reviews.size)) {
+        if (pushed.reviews.size) await settleSoFar();
+        await award();
+        mayOweBadges = false;
+      }
       await client.query('SAVEPOINT change');
       try {
         const outcome = await applyChange(client, change, userId, pushed, studiable);
+        hasReviews ||= pushed.reviews.size > 0;
         await client.query('RELEASE SAVEPOINT change');
         if (outcome.conflict) conflicts += 1;
         results.push({ id: change.id, ...outcome });
+        if (change.table === 'deck_subscription') mayOweBadges = true; // without a deck, a unit may be complete
       } catch (err) {
         await client.query('ROLLBACK TO SAVEPOINT change');
         const code = (err as { code?: string }).code;
@@ -330,7 +360,8 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
     }
     if (changes.some((c) => c.table === 'attempt' || c.table === 'review_log')) await settle();
     const differing = [...(await recomputeCardStates(client, userId, pushed))];
-    if (pushed.streaks.size || pushed.reviews.size) differing.push(...(await updateStreak(client, userId, pushed.streaks)));
+    if (pushed.streaks.size || hasReviews) differing.push(...(await updateStreak(client, userId, pushed.streaks)));
+    await award();
     for (const changeId of differing) {
       const result = results.find((r) => r.id === changeId && r.status === 'applied');
       if (result) result.conflict = true;
