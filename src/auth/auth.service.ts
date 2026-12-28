@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { withTransaction } from '../db.js';
+import { isDeadlock, withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import { type EmailCodes, MAX_ATTEMPTS, resendTooSoon } from './email-codes.js';
 import { deliver, type Mailer } from './mailer.js';
@@ -192,6 +192,7 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
         await users.activateEnrollment(client, userId, sectionId);
         await client.query('RELEASE SAVEPOINT activate_enrollment');
       } catch (err) {
+        if (isDeadlock(err)) throw err;
         await client.query('ROLLBACK TO SAVEPOINT activate_enrollment');
         console.warn(
           `Enrollment of user ${userId} in section ${sectionId} stays invited: ${(err as Error).message}`,

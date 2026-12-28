@@ -16,6 +16,9 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
 - Límite de intentos en el inicio de sesión, el registro, la recuperación de la contraseña y los códigos de ingreso.
 - Ingreso a secciones e instituciones por código, según su modo de ingreso (abierto, con aprobación o solo inscritos).
 - Registro de instituciones, administración de áreas, usuarios, lista de inscritos (CSV), moderación y bitácora.
+- Cuántos estudiantes activos hay por sexo y por grupo de edad (`GET /admin/institutions/:id/student-stats`), solo para el
+  administrador de la institución. Un grupo con menos de 5 personas llega sin su cantidad (`null`), y también el siguiente más
+  pequeño con los que empaten con él, para que no se pueda deducir restando. La edad se calcula con el día de Venezuela.
 - Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.

@@ -27,6 +27,9 @@ export const rollback = (client: pg.PoolClient) => client.query('ROLLBACK').catc
 const DEADLOCK = '40P01';
 const MAX_TRIES = 3;
 
+/** Whoever catches the errors of a transaction must throw this one again, so withTransaction can repeat it. */
+export const isDeadlock = (err: unknown) => (err as { code?: string } | null)?.code === DEADLOCK;
+
 /**
  * Runs `work` inside BEGIN/COMMIT on one connection; rolls back on any error. When PostgreSQL stops it to break a
  * deadlock it runs again from the start, so `work` must not change anything outside the transaction.
@@ -41,7 +44,7 @@ export async function withTransaction<T>(pool: pg.Pool, work: (client: pg.PoolCl
       return result;
     } catch (err) {
       await rollback(client);
-      if ((err as { code?: string }).code !== DEADLOCK || tries === MAX_TRIES) throw err;
+      if (!isDeadlock(err) || tries === MAX_TRIES) throw err;
     } finally {
       client.release();
     }
