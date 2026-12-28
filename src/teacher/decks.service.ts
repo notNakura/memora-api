@@ -18,6 +18,16 @@ export type Endorsement = {
   comment: string | null;
   reviewedAt: string;
 };
+/** A card as the teacher reads it before endorsing or assigning its deck. */
+export type DeckCard = {
+  cardId: number;
+  unit: { unitId: number; number: number; name: string } | null;
+  type: string;
+  front: string;
+  back: string;
+  imageUrl: string | null;
+  options: { optionId: number; text: string; isCorrect: boolean }[];
+};
 export type Assignment = { deckId: number; sectionId: number; assignedAt: string; examDate: string | null };
 
 const ASSIGNMENT = `deck_id AS "deckId", section_id AS "sectionId", to_jsonb(assigned_at) AS "assignedAt",
@@ -49,6 +59,31 @@ export function createTeacherDecksService(pool: Pool) {
         [actor.userId, actor.institutionId, sectionId],
       );
       return rows.map(({ requestedAt, ...deck }) => ({ requestedAt, deck }));
+    },
+
+    /**
+     * Every active card of a deck the caller can see, which are the ones they can endorse or assign, in the order of
+     * the deck. The cursor is a card id, so an edit between two pages never repeats or skips cards.
+     */
+    async cards({ userId, institutionId }: Actor, deckId: number, { after, limit }: { after?: number; limit: number }) {
+      const { rows } = await pool.query<{ cards: DeckCard[] }>(
+        `${VISIBLE_DECKS}
+         SELECT COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x."cardId") FROM (
+                  SELECT c.card_id AS "cardId", c.type, c.front, c.back, c.image_url AS "imageUrl",
+                         CASE WHEN un.unit_id IS NOT NULL THEN
+                           jsonb_build_object('unitId', un.unit_id, 'number', un.number, 'name', un.name) END AS unit,
+                         COALESCE((SELECT jsonb_agg(jsonb_build_object('optionId', o.option_id, 'text', o.text,
+                                                                       'isCorrect', o.is_correct) ORDER BY o.option_id)
+                                     FROM card_option o WHERE o.card_id = c.card_id), '[]') AS options
+                    FROM card c LEFT JOIN unit un ON un.unit_id = c.unit_id
+                   WHERE c.deck_id = d.deck_id AND c.is_active AND c.card_id > $4
+                   ORDER BY c.card_id LIMIT $5) x), '[]') AS cards
+           ${DECK_FROM} WHERE d.deck_id = $3 AND d.deck_id IN (SELECT deck_id FROM visible_deck)`,
+        [userId, institutionId, deckId, after ?? 0, limit + 1],
+      );
+      if (!rows[0]) throw deckNotVisible();
+      const cards = rows[0].cards.slice(0, limit);
+      return { cards, nextAfter: rows[0].cards.length > limit ? cards[limit - 1].cardId : null };
     },
 
     /** Final for this request: a rejected deck comes back when its author shares it with the section again. */

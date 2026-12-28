@@ -6,11 +6,12 @@ import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import type { InstitutionScope } from '../scoping/index.js';
 import { visibilityChanged } from './endorsements.js';
+import { completeDeckOptions, completeOptions, followAnswer, insertOptions, type Option } from './options.js';
 import { type CardInput, cardError, type DeckPatch, type NewDeck } from './validation.js';
 import { VISIBLE_DECKS } from './visibility.js';
 
 type Actor = { userId: number; scope: InstitutionScope };
-type Option = { optionId: number; text: string; isCorrect: boolean };
+type SavedOption = Option & { optionId: number };
 
 export type Card = {
   cardId: number;
@@ -21,7 +22,7 @@ export type Card = {
   back: string;
   version: number;
   updatedAt: string;
-  options: Option[];
+  options: SavedOption[];
 };
 
 export type Deck = {
@@ -95,15 +96,6 @@ async function assertUnits(client: PoolClient, subjectId: number, cards: CardInp
   if (errors.length) throw invalid(...errors);
 }
 
-async function insertOptions(client: PoolClient, options: { cardId: number; text: string; isCorrect: boolean }[]) {
-  await client.query(
-    `INSERT INTO card_option (card_id, text, is_correct)
-     SELECT card_id, text, is_correct FROM unnest($1::int[], $2::text[], $3::boolean[])
-       WITH ORDINALITY AS x(card_id, text, is_correct, n) ORDER BY n`,
-    [options.map((o) => o.cardId), options.map((o) => o.text), options.map((o) => o.isCorrect)],
-  );
-}
-
 /** Inserts the cards in order, with their options and the author's "Nueva" state (CU-05 step 7). */
 async function insertCards(client: PoolClient, authorId: number, deckId: number, cards: CardInput[]) {
   if (!cards.length) return;
@@ -155,6 +147,22 @@ async function replaceOptions(client: PoolClient, index: number, current: Card, 
   await client.query('DELETE FROM card_option WHERE option_id = ANY($1)', [surplus]);
 }
 
+/** The edited cards with their options coherent with the new answers and complete, given how the whole deck ends up. */
+function withOptions(deck: Deck, { cards, deletedCardIds }: DeckPatch): CardInput[] {
+  const before = new Map(deck.cards.map((c) => [c.cardId, c]));
+  const edited = cards.map((card) => {
+    const old = card.cardId === undefined ? undefined : before.get(card.cardId);
+    return old ? { ...card, options: followAnswer(old, card) } : card;
+  });
+  const patched = new Map(edited.map((c) => [c.cardId, c]));
+  const result = [
+    ...deck.cards.filter((c) => !deletedCardIds.includes(c.cardId)).map((c) => patched.get(c.cardId) ?? c),
+    ...edited.filter((c) => c.cardId === undefined),
+  ];
+  const complete = new Map(completeOptions(result).map((options, i) => [result[i], options]));
+  return edited.map((c) => ({ ...c, options: complete.get(c) ?? c.options }));
+}
+
 async function updateCards(client: PoolClient, deck: Deck, cards: CardInput[]) {
   const current = new Map(deck.cards.map((c) => [c.cardId, c]));
   for (const [index, card] of cards.entries()) {
@@ -197,14 +205,17 @@ async function deactivateCards(client: PoolClient, { userId, scope }: Actor, dec
   }
 }
 
-/** Its students would lose it. Archived sections do not count: nobody can remove their assignments any more. */
-async function assertNotAssigned(client: PoolClient, deckId: number) {
+/**
+ * Its students would lose it. Archived sections do not count: nobody can remove their assignments any more (restoring
+ * the section shares its decks again, see assignments.ts).
+ */
+async function assertNotAssigned(client: PoolClient, deckId: number, action: 'quedar privado' | 'eliminarse') {
   const { rowCount } = await client.query(
     'SELECT 1 FROM deck_assignment JOIN section s USING (section_id) WHERE deck_id = $1 AND NOT s.is_archived LIMIT 1',
     [deckId],
   );
   if (rowCount) {
-    const message = 'Este mazo está asignado a una sección: no puede quedar privado hasta que el profesor quite la asignación.';
+    const message = `Este mazo está asignado a una sección: no puede ${action} hasta que el profesor quite la asignación.`;
     throw new ApiError(409, 'DECK_ASSIGNED', message);
   }
 }
@@ -298,6 +309,7 @@ export function createDecksService(pool: Pool) {
         );
         await insertCards(client, actor.userId, rows[0].deck_id, input.cards);
         await visibilityChanged(client, rows[0].deck_id, null, input.visibility);
+        await completeDeckOptions(client, rows[0].deck_id);
         return rows[0].deck_id;
       }),
 
@@ -324,6 +336,7 @@ export function createDecksService(pool: Pool) {
           [actor.userId, sourceDeckId, clientId],
         );
         await copyCards(client, actor.userId, sourceDeckId, rows[0].deck_id);
+        await completeDeckOptions(client, rows[0].deck_id);
         return rows[0].deck_id;
       }),
 
@@ -332,7 +345,7 @@ export function createDecksService(pool: Pool) {
       withTransaction(pool, async (client) => {
         const deck = await lockOwnDeck(client, actor, deckId);
         await assertUnits(client, deck.subjectId, patch.cards);
-        if (patch.visibility === 'private') await assertNotAssigned(client, deckId);
+        if (patch.visibility === 'private') await assertNotAssigned(client, deckId, 'quedar privado');
         const visibility = patch.visibility ?? deck.visibility;
         await client.query(
           `UPDATE deck SET name = $2, description = $3, visibility = $4, updated_at = LOCALTIMESTAMP WHERE deck_id = $1`,
@@ -344,15 +357,18 @@ export function createDecksService(pool: Pool) {
           ],
         );
         await visibilityChanged(client, deckId, deck.visibility, visibility);
-        await updateCards(client, deck, patch.cards);
-        await insertCards(client, actor.userId, deckId, patch.cards.filter((c) => c.cardId === undefined));
+        const cards = withOptions(deck, patch);
+        await updateCards(client, deck, cards);
+        await insertCards(client, actor.userId, deckId, cards.filter((c) => c.cardId === undefined));
         if (patch.deletedCardIds.length) await deactivateCards(client, actor, deckId, patch.deletedCardIds);
+        await completeDeckOptions(client, deckId); // the cards that were not sent
         return loadDeck(client, deckId);
       }),
 
     remove: (actor: Actor, deckId: number): Promise<void> =>
       withTransaction(pool, async (client) => {
         const deck = await lockOwnDeck(client, actor, deckId);
+        await assertNotAssigned(client, deckId, 'eliminarse');
         await client.query('UPDATE deck SET is_deleted = TRUE, updated_at = LOCALTIMESTAMP WHERE deck_id = $1', [deckId]);
         await audit(client, {
           userId: actor.userId,

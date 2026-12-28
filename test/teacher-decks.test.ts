@@ -11,6 +11,7 @@ type Row = Record<string, any>;
 let ctx: Awaited<ReturnType<typeof createTestContext>>;
 let maria: string;
 let jose: string;
+let pedro: string;
 let luis: string;
 let carla: string;
 let ana: string;
@@ -64,7 +65,7 @@ const day = async (offset: number): Promise<string> =>
 
 beforeAll(async () => {
   ctx = await createTestContext();
-  [maria, luis, carla, jose] = await Promise.all([2, 3, 4, 5].map(tokenOf));
+  [pedro, maria, luis, carla, jose] = await Promise.all([1, 2, 3, 4, 5].map(tokenOf)); // Pedro administers institution 1
   await q(`UPDATE membership SET status = 'active' WHERE user_id = 5`);
   const [anaUser, teacher, student] = [await signUpComplete(ctx), await signUpComplete(ctx), await signUpComplete(ctx)];
   ana = anaUser.accessToken;
@@ -131,6 +132,75 @@ describe('endorsement requests', () => {
   });
 });
 
+describe('reading a deck before endorsing or assigning it', () => {
+  const cardsOf = (token: string, deckId: number, query = '', institution = 1) =>
+    send('get', `/institutions/${institution}/teacher/decks/${deckId}/cards${query}`, token);
+
+  it('gives every active card with its options, by pages and in order', async () => {
+    const options = [
+      { text: 'Una fila', isCorrect: true },
+      { text: 'Una columna', isCorrect: false },
+    ];
+    const cards = Array.from({ length: 7 }, (_, i) => ({ type: 'basic', front: `Pregunta ${i + 1}`, back: 'Una fila', options }));
+    const body = { subjectId: 1, name: 'Largo', visibility: 'section', cards: [{ ...cards[0], unitId: 1 }, ...cards.slice(1)] };
+    const deck = (await send('post', DECKS, luis, body)).body.deck;
+    await send('patch', `${DECKS}/${deck.deckId}`, luis, { deletedCardIds: [deck.cards[1].cardId] });
+
+    expect(await pendingIds(maria)).toContain(deck.deckId);
+    const read: Row[] = [];
+    let query = '?limit=3';
+    let pages = 0;
+    do {
+      const res = await cardsOf(maria, deck.deckId, query);
+      expect(res.status).toBe(200);
+      read.push(...res.body.cards);
+      query = res.body.nextAfter && `?limit=3&after=${res.body.nextAfter}`;
+      pages += 1;
+    } while (query);
+    expect(pages).toBe(2);
+    expect(read.map((c) => c.front)).toEqual([1, 3, 4, 5, 6, 7].map((n) => `Pregunta ${n}`));
+    expect(read[0]).toEqual({
+      ...{ cardId: deck.cards[0].cardId, type: 'basic', front: 'Pregunta 1', back: 'Una fila', imageUrl: null },
+      unit: { unitId: 1, number: 1, name: 'Fundamentos de bases de datos' },
+      options: options.map((o) => ({ optionId: expect.any(Number), ...o })),
+    });
+    expect(read[1].unit).toBeNull();
+    expect((await cardsOf(maria, deck.deckId)).body).toEqual({ cards: read, nextAfter: null });
+  });
+
+  it('follows the visibility of the deck, the role and the institution', async () => {
+    const pending = await newDeck(luis, 'section');
+    const open = await newDeck(luis, 'institution');
+    const secret = await newDeck(luis, 'private');
+    const [hidden, deleted] = [await newDeck(luis, 'section'), await newDeck(luis, 'section')];
+    await q('UPDATE deck SET is_hidden = TRUE WHERE deck_id = $1', [hidden]);
+    await send('delete', `${DECKS}/${deleted}`, luis);
+    const own = await newDeck(maria, 'private');
+
+    for (const [token, deckId] of [[maria, pending], [maria, open], [jose, open], [maria, own]] as const) {
+      expect((await cardsOf(token, deckId)).body.cards).toHaveLength(1);
+    }
+    const answers = [
+      await cardsOf(maria, secret),
+      await cardsOf(maria, hidden),
+      await cardsOf(maria, deleted),
+      await cardsOf(jose, pending), // its author is not in his section
+      await cardsOf(maria, foreign.deck), // deck of another institution
+      await cardsOf(foreign.teacher, open, '', 2),
+      await cardsOf(foreign.teacher, open), // not a member of this institution
+      await cardsOf(luis, pending), // a student, even the author
+    ];
+    expect(answers.map((r) => [r.status, r.body.error?.code])).toEqual([
+      ...Array(6).fill([404, 'DECK_NOT_FOUND']),
+      [403, 'NOT_A_MEMBER'],
+      [403, 'ROLE_REQUIRED'],
+    ]);
+    for (const query of ['?limit=0', '?limit=101', '?after=x', '?after=1&after=2']) {
+      expect((await cardsOf(maria, open, query)).status).toBe(400);
+    }
+  });
+});
+
 describe('teacher decisions', () => {
   it('lists the pending decks of the section and counts the same ones in the panel', async () => {
     const deckId = await newDeck(carla, 'section', 'Claves');
@@ -189,6 +259,17 @@ describe('teacher decisions', () => {
     await setVisibility(luis, deckId, 'private');
     await setVisibility(luis, deckId, 'section');
     expect(await requestsOf(deckId)).toEqual([{ section_id: 1, status: 'pending', comment: null, teacher_id: null }]);
+  });
+
+  it('loses the endorsement when it becomes private and waits for the teacher again when it is shared', async () => {
+    const deckId = await newDeck(luis, 'section');
+    await decide(maria, deckId, { decision: 'approve' });
+    await setVisibility(luis, deckId, 'private');
+    expect(await requestsOf(deckId)).toEqual([]);
+    await setVisibility(luis, deckId, 'section');
+    expect(await requestsOf(deckId)).toEqual([{ section_id: 1, status: 'pending', comment: null, teacher_id: null }]);
+    expect(await pendingIds(maria)).toContain(deckId);
+    expect((await send('get', `${DECKS}/${deckId}`, carla)).body.deck.isEndorsed).toBe(false);
   });
 
   it('lets only the teacher of that section decide', async () => {
@@ -270,6 +351,45 @@ describe('assignments', () => {
     const deckId = await newDeck(luis, 'section');
     expect((await assign(maria, deckId)).status).toBe(201);
     expect((await setVisibility(luis, deckId, 'private')).body.error.code).toBe('DECK_ASSIGNED');
+  });
+
+  it('keeps the author from deleting a deck while it is assigned to an active section', async () => {
+    const deckId = await newDeck(luis, 'section');
+    await assign(maria, deckId);
+    const blocked = await send('delete', `${DECKS}/${deckId}`, luis);
+    expect([blocked.status, blocked.body.error.code]).toEqual([409, 'DECK_ASSIGNED']);
+    expect((await pull(carla)).deck.map((d) => d.deck_id)).toContain(deckId);
+    await unassign(maria, deckId);
+    expect((await send('delete', `${DECKS}/${deckId}`, luis)).status).toBe(204);
+  });
+
+  it('shares the assigned decks again when an archived section is restored', async () => {
+    const [kept, deleted, unassigned] = [await newDeck(ana, 'section'), await newDeck(ana, 'section'), await newDeck(ana, 'section')];
+    const own = await newDeck(jose, 'section');
+    for (const deckId of [kept, deleted, own]) expect((await assign(jose, deckId, {}, section2)).status).toBe(201);
+    await decide(jose, kept, { decision: 'approve' }, section2);
+    const archive = (isArchived: boolean) =>
+      send('patch', `/institutions/1/academic/sections/${section2}`, pedro, { isArchived });
+
+    expect((await archive(true)).status).toBe(200);
+    for (const [token, deckId] of [[ana, kept], [ana, unassigned], [jose, own]] as const) {
+      expect((await setVisibility(token, deckId, 'private')).status).toBe(200);
+    }
+    expect((await send('delete', `${DECKS}/${deleted}`, ana)).status).toBe(204);
+    const received = async () => (await pull(ana)).deck.map((d) => d.deck_id);
+    expect(await received()).not.toContain(own);
+
+    expect((await archive(false)).status).toBe(200);
+    expect(await received()).toContain(own);
+    expect(await received()).not.toContain(deleted);
+    const visibilities = await q('SELECT visibility FROM deck WHERE deck_id = ANY($1) ORDER BY deck_id', [[kept, unassigned, own]]);
+    expect(visibilities.map((d) => d.visibility)).toEqual(['section', 'private', 'section']);
+    expect(await requestsOf(kept)).toMatchObject([{ section_id: section2, status: 'pending' }]);
+    expect((await auditOf(kept)).at(-1)).toMatchObject({
+      ...{ user_id: 1, institution_id: 1, action: 'deck_visibility_changed' },
+      new_value: { visibility: 'section', restoredSectionId: section2 },
+    });
+    expect((await setVisibility(ana, kept, 'private')).body.error.code).toBe('DECK_ASSIGNED');
   });
 
   it('assigns only decks the teacher can see, to their own sections', async () => {
