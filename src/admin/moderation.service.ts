@@ -88,12 +88,15 @@ export function createModerationService(pool: Pool) {
     return rows[0];
   }
 
-  /** Not the copy a question keeps of a corrected card: restoring it would put the old version back in the deck. */
+  /**
+   * Not the copy a question keeps of a corrected card: restoring it would put the old version back in the deck. Nor an
+   * image card whose author deleted it and whose image is gone (images/usage.ts).
+   */
   async function lockCard(client: PoolClient, institutionId: number, cardId: number) {
     const { rows } = await client.query<{ card_id: number; is_active: boolean }>(
       `SELECT c.card_id, c.is_active FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
         WHERE c.card_id = $1 AND ar.institution_id = $2 AND NOT d.is_deleted AND d.visibility <> 'private'
-          AND NOT ${isAskedCopy('c')}
+          AND NOT ${isAskedCopy('c')} AND (c.type <> 'image_occlusion' OR c.image_id IS NOT NULL)
         FOR UPDATE OF c`,
       [cardId, institutionId],
     );

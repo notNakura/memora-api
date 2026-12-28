@@ -186,7 +186,8 @@ describe('POST /institutions/:institutionId/decks/:deckId/copy', () => {
   ];
 
   it('creates a private deck of the caller with the active cards and leaves the original as it was', async () => {
-    const images = `UPDATE card SET type = 'image_occlusion', image_url = 'https://ejemplo.test/a.png' WHERE card_id = $1`;
+    const images = `WITH i AS (INSERT INTO card_image (owner_id, mime_type, width, height, sha256, data) VALUES (4, 'image/png', 1, 1, '', '') RETURNING image_id)
+      UPDATE card SET type = 'image_occlusion', image_id = (SELECT image_id FROM i) WHERE card_id = $1`;
     const source = await create(carla, { visibility: 'section', cards: [card, card, { ...card, front: 'Otra', unitId: null }] });
     await ctx.pool.query(images, [source.cards[2].cardId]);
     await send('patch', `${DECKS}/${source.deckId}`, carla, { deletedCardIds: [source.cards[1].cardId] });
@@ -201,7 +202,7 @@ describe('POST /institutions/:institutionId/decks/:deckId/copy', () => {
       { ...card, version: 1 },
       { ...card, front: 'Otra', unitId: null, type: 'image_occlusion' },
     ]);
-    expect(await count(`SELECT 1 FROM card WHERE deck_id = $1 AND image_url IS NOT NULL`, [copy.deckId])).toBe(1);
+    expect(await count(`SELECT 1 FROM card WHERE deck_id = $1 AND image_id IS NOT NULL`, [copy.deckId])).toBe(1);
     const states = 'SELECT 1 FROM card_state WHERE student_id = 3 AND status = $2 AND card_id = ANY($1)';
     expect(await count(states, [copy.cards.map((c: Row) => c.cardId), 'new'])).toBe(2);
     expect(await snapshot(source.deckId)).toEqual(before);

@@ -4,6 +4,7 @@ import { addMissingBadges } from './badges/badges.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db.js';
 import { requestEndorsements } from './decks/endorsements.js';
+import { deleteUnusedImages } from './images/usage.js';
 
 const config = loadConfig();
 const pool = createPool(config.databaseUrl);
@@ -25,8 +26,14 @@ const requestMissing = () =>
   requestEndorsements(pool)
     .then((count) => count > 0 && console.log(`Created ${count} missing endorsement requests.`))
     .catch((err) => console.error('Endorsement requests failed:', err));
+// At start and once a day: images that no card uses any more, or that were uploaded and never used.
+const deleteImages = () =>
+  deleteUnusedImages(pool)
+    .then((count) => count > 0 && console.log(`Deleted ${count} unused images.`))
+    .catch((err) => console.error('Unused image cleanup failed:', err));
 const daily = () => {
   void cleanUp();
+  void deleteImages();
   void requestMissing();
 };
 daily();

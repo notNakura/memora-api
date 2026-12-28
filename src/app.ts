@@ -11,6 +11,7 @@ import { createUserRepository } from './auth/user.repository.js';
 import type { Config } from './config.js';
 import { ApiError, errorHandler } from './http/errors.js';
 import { createAuthLimiters } from './http/rate-limit.js';
+import { createImageLimiters, imagesRouter } from './images/images.routes.js';
 import { institutionsRouter } from './institutions/institutions.routes.js';
 import { createInstitutionsService } from './institutions/institutions.service.js';
 import { createJoinLimiters } from './institutions/join-codes.js';
@@ -63,12 +64,13 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   // These routers read their own larger bodies, once the session is checked (http/large-json.ts).
   app.use(syncRouter(auth, pool));
   app.use(decksRouter({ auth, pool }));
+  const rateLimits = deps.rateLimits ?? 'default';
+  app.use(imagesRouter({ auth, pool, limits: createImageLimiters(rateLimits, deps.now) }));
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true });
   });
-  const rateLimits = deps.rateLimits ?? 'default';
   const authLimits = createAuthLimiters(rateLimits, deps.now);
   app.use(authRouter(auth, resets, authLimits));
   app.use(meRouter(auth));
