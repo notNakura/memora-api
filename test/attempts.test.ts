@@ -164,6 +164,32 @@ describe('when an attempt is valid', () => {
   });
 });
 
+describe('a diagnostic', () => {
+  it('is only for whoever may study its deck, with the rule of the reviews', async () => {
+    const diagnosticOf = async (visibility: string) => {
+      const own = await t.createDeck([4, 0, 0], false);
+      await t.query('UPDATE deck SET visibility = $2 WHERE deck_id = $1', [own.deckId, visibility]);
+      const [{ id }] = await t.query(
+        `INSERT INTO assessment (deck_id, type, status, title) VALUES ($1, 'diagnostic', 'published', 'Diagnóstica') RETURNING assessment_id AS id`,
+        [own.deckId],
+      );
+      await t.query(`INSERT INTO question (assessment_id, card_id, position) SELECT $1, card_id, row_number() OVER () FROM card WHERE deck_id = $2 AND type = 'basic'`, [id, own.deckId]);
+      const rows: Row[] = await t.query('SELECT question_id AS "questionId", position, card_id FROM question WHERE assessment_id = $1', [id]);
+      const optionsOf = (cardId: number) => own.cards.find((c: Row) => c.cardId === cardId).options;
+      return { assessmentId: id, questions: rows.map((q): Row => ({ ...q, options: optionsOf(q.card_id) })) };
+    };
+    const [hidden, shared, open] = await Promise.all(['private', 'section', 'institution'].map(diagnosticOf));
+    const answers = answersOf(4, true);
+    const NOT_VISIBLE = 'Ese mazo ya no está disponible para ti.';
+    expect(await phone.present(t.luis, hidden, { answers })).toBe(NOT_VISIBLE);
+    expect(await phone.present(t.luis, shared, { answers })).toBe('applied');
+    expect(await phone.present(t.colleague, open, { answers })).toBe('applied');
+    for (const exam of [hidden, shared, open]) expect(await phone.present(t.outsider, exam, { answers })).toBe(NOT_VISIBLE);
+    const sources = await t.query(`SELECT DISTINCT source, rating FROM review_log WHERE card_id = $1`, [shared.questions[0].card_id]);
+    expect(sources).toEqual([{ source: 'diagnostic', rating: 3 }]);
+  });
+});
+
 describe('what the student and the teacher see', () => {
   it('sends the grade by /sync/pull only when the teacher shows it', async () => {
     for (const showGrade of [false, true]) {

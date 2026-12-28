@@ -40,8 +40,9 @@ beforeAll(async () => {
 afterAll(() => ctx.close());
 
 describe('completeOptions', () => {
+  let asked = 0;
   const of = (back: string, options: string[] = [], type = 'basic', unitId: number | null = 1) => ({
-    ...{ type, unitId, back },
+    ...{ type, unitId, back, front: `Pregunta ${(asked += 1)}` },
     options: options.map((text, i) => ({ text, isCorrect: i === 0 })),
   });
   const texts = (cards: Parameters<typeof completeOptions>[0]) => completeOptions(cards).map((o) => o.map((x) => x.text));
@@ -73,6 +74,17 @@ describe('completeOptions', () => {
       { text: 'B', isCorrect: false },
       { text: 'D', isCorrect: false },
     ]);
+  });
+});
+
+describe('two cards with the same question', () => {
+  it('never offer the answer of the other one as wrong', () => {
+    const card = (front: string, back: string) => ({ type: 'basic', unitId: 1, front, back, options: [] });
+    const cards = [card('¿Qué garantiza una PK?', 'Unicidad'), card('¿qué garantiza  una pk?', 'No nulos'), ...['A', 'B', 'C'].map((x) => card(x, x))];
+    // Nor through a third card that has that same answer.
+    const options = completeOptions([...cards, card('Otra', 'no nulos')]).map((o) => o.map((x) => x.text));
+    expect(options.slice(0, 2)).toEqual([['Unicidad', 'A', 'B', 'C'], ['No nulos', 'A', 'B', 'C']]);
+    expect(completeOptions(cards.slice(0, 4))[0]).toEqual([]); // there are not enough different answers
   });
 });
 
@@ -110,13 +122,14 @@ describe('saving a deck', () => {
     expect(plain((await edit(deck.deckId, [long])).cards[0])).toEqual([]);
   });
 
-  it('keeps the option ids of a card used in an assessment, and the progress of everyone', async () => {
+  it('leaves the option ids with the question of an assessment that opened, and keeps the progress of everyone', async () => {
     const progress = async () => (await ctx.pool.query('SELECT * FROM card_state WHERE card_id < 5 ORDER BY 1, 2')).rows;
     const before = await progress();
     const { rows } = await ctx.pool.query('SELECT card_id AS "cardId", type, front, back, unit_id AS "unitId" FROM card WHERE card_id = 2');
     const deck = await edit(1, [{ ...rows[0], back: 'Uno a muchos', options: [] }, card('Un atributo')]);
     const used = deck.cards.find((c: Row) => c.cardId === 2)!;
-    expect(used.options.map((o: Row) => o.optionId)).toEqual([5, 6, 7, 8]);
+    const asked = await ctx.pool.query('SELECT o.option_id FROM question q JOIN card_option o USING (card_id) WHERE q.question_id = 2 ORDER BY 1');
+    expect(asked.rows.map((o) => o.option_id)).toEqual([5, 6, 7, 8]);
     expect(plain(used)[0]).toBe('*Uno a muchos');
     const cloze = deck.cards.find((c: Row) => c.cardId === 3)!;
     expect([plain(cloze)[0], cloze.options.length, cloze.version]).toEqual(['*primaria', 4, 1]);

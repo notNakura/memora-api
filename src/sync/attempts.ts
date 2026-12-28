@@ -1,6 +1,8 @@
 // Attempts and answers that arrive by /sync/push (CU-13, RF-19, RNF-11). The phone says what the student chose and when;
 // whether it is right, the mastery and the grade are always computed here, once, when the attempt is finished.
 import type { PoolClient } from 'pg';
+import { reviewedCard } from '../decks/asked-cards.js';
+import { STUDIABLE_CARDS } from '../decks/visibility.js';
 import { PHONE_DATE, REASONS, reject } from './rejections.js';
 
 type Payload = Record<string, unknown>;
@@ -13,21 +15,30 @@ const assertDate = (value: unknown) => {
   if (!PHONE_DATE.test(String(value))) reject(REASONS.invalid);
 };
 
+/** A diagnostic has no section: it is for whoever may study its cards, with the same rule as their reviews. */
+async function assertStudiable(client: PoolClient, assessmentId: unknown, userId: number) {
+  const { rows } = await client.query<{ card_id: number }>('SELECT card_id FROM question WHERE assessment_id = $1', [assessmentId]);
+  const { rowCount } = await client.query(STUDIABLE_CARDS, [userId, rows.map((r) => r.card_id)]);
+  if (!rowCount) reject(REASONS.deckNotVisible);
+}
+
 /**
  * Never a draft. Valid when it started after the opening and before the closing date, or the one granted to this student
  * if it is later, however late it arrives (rule 2 of docs/07_sincronizacion.md).
  */
 async function assertAllowed(client: PoolClient, payload: Payload, userId: number) {
-  const { rows } = await client.query<Record<'allowed' | 'suspended' | 'early' | 'late' | 'retake', boolean>>(
+  const { rows } = await client.query<Record<'allowed' | 'diagnostic' | 'suspended' | 'early' | 'late' | 'retake', boolean>>(
     `SELECT a.status <> 'draft' AND (a.type = 'diagnostic' OR EXISTS (
                SELECT 1 FROM enrollment e
                 WHERE e.section_id = a.section_id AND e.student_id = $2 AND e.status = 'active')) AS allowed,
-            i.status = 'suspended' AS suspended,
+            a.type = 'diagnostic' AS diagnostic, i.status = 'suspended' AS suspended,
             COALESCE($3::timestamp < a.opens_at - ${CLOCK_TOLERANCE}, FALSE) AS early,
             a.closes_at IS NOT NULL AND $3::timestamp >= GREATEST(a.closes_at, x.new_closes_at) AS late,
             a.allows_retake AND EXISTS (
                SELECT 1 FROM attempt t WHERE t.assessment_id = a.assessment_id AND t.student_id = $2
-                  AND t.attempt_number = 1 AND t.mastery_pct < a.min_mastery * 100) AS retake
+                  AND t.attempt_number = 1 AND t.mastery_pct < a.min_mastery * 100
+                  AND NOT EXISTS (SELECT 1 FROM reinforcement_plan p WHERE p.attempt_id = t.attempt_id AND NOT p.is_completed)
+            ) AS retake
        FROM assessment a
        JOIN deck d ON d.deck_id = a.deck_id
        JOIN subject s ON s.subject_id = d.subject_id
@@ -40,6 +51,7 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
   );
   const row = rows[0];
   if (!row?.allowed) return reject(REASONS.noAccess);
+  if (row.diagnostic) await assertStudiable(client, payload.assessment_id, userId);
   if (row.suspended) reject(REASONS.suspended);
   if (row.early) reject(REASONS.early);
   if (row.late) reject(REASONS.late);
@@ -112,8 +124,8 @@ export async function addAnswer(client: PoolClient, payload: Payload, userId: nu
  * Grades the finished attempts of this student that are not graded yet: the share of the points of the questions whose
  * answer is right (a question without an answer is wrong), as a percentage and over 20.
  */
-export async function gradeAttempts(client: PoolClient, userId: number) {
-  await client.query(
+async function gradeAttempts(client: PoolClient, userId: number) {
+  const { rows } = await client.query<{ attempt_id: string }>(
     `UPDATE attempt t SET mastery_pct = round(100 * r.points / r.total, 2), grade = round(20 * r.points / r.total, 2)
        FROM (SELECT f.attempt_id, sum(q.points) AS total, COALESCE(sum(q.points) FILTER (WHERE a.is_correct), 0) AS points
                FROM attempt f
@@ -121,7 +133,66 @@ export async function gradeAttempts(client: PoolClient, userId: number) {
                LEFT JOIN answer a ON a.attempt_id = f.attempt_id AND a.question_id = q.question_id
               WHERE f.student_id = $1 AND f.finished_at IS NOT NULL AND f.mastery_pct IS NULL
               GROUP BY f.attempt_id) r
-      WHERE t.attempt_id = r.attempt_id`,
+      WHERE t.attempt_id = r.attempt_id RETURNING t.attempt_id`,
     [userId],
   );
+  return rows.map((r) => r.attempt_id);
+}
+
+const PLAN_DAYS = 3;
+
+/**
+ * One plan per attempt that did not reach the minimum, if the assessment creates it: its failed cards in the order of the
+ * questions, in groups as even as possible, the first days with one more. A card its author deleted cannot be reviewed.
+ */
+async function createPlans(client: PoolClient, attemptIds: string[]) {
+  await client.query(
+    `WITH failed AS (
+       SELECT t.attempt_id, c.card_id, q.position
+         FROM attempt t
+         JOIN assessment a ON a.assessment_id = t.assessment_id AND a.creates_plan AND t.mastery_pct < a.min_mastery * 100
+         JOIN question q ON q.assessment_id = a.assessment_id
+         JOIN card c ON c.card_id = ${reviewedCard('q')} AND c.is_active
+         LEFT JOIN answer r ON r.attempt_id = t.attempt_id AND r.question_id = q.question_id
+        WHERE t.attempt_id = ANY($1) AND r.is_correct IS NOT TRUE
+     ), plan AS (
+       INSERT INTO reinforcement_plan (attempt_id, days) SELECT DISTINCT attempt_id, ${PLAN_DAYS} FROM failed
+       ON CONFLICT (attempt_id) DO NOTHING RETURNING plan_id, attempt_id
+     )
+     INSERT INTO plan_card (plan_id, card_id, day)
+     SELECT plan_id, card_id, ntile(${PLAN_DAYS}) OVER (PARTITION BY plan_id ORDER BY position) FROM plan JOIN failed USING (attempt_id)`,
+    [attemptIds],
+  );
+}
+
+/**
+ * Progress of the student's plans, read from review_log so the order in which things arrive does not matter: a card is
+ * done when it is recalled (not "Otra vez") in a review of the plan after the attempt, and the plan when all of them are.
+ */
+async function advancePlans(client: PoolClient, userId: number) {
+  await client.query(
+    `UPDATE plan_card x SET is_completed = TRUE
+       FROM reinforcement_plan p JOIN attempt t ON t.attempt_id = p.attempt_id
+      WHERE x.plan_id = p.plan_id AND t.student_id = $1 AND NOT p.is_completed AND NOT x.is_completed
+        AND EXISTS (SELECT 1 FROM review_log l
+                     WHERE l.student_id = $1 AND l.card_id = x.card_id AND l.source = 'reinforcement' AND l.rating > 1
+                       AND l.occurred_at >= t.finished_at)`,
+    [userId],
+  );
+  await client.query(
+    `UPDATE reinforcement_plan p SET is_completed = TRUE
+       FROM attempt t
+      WHERE t.attempt_id = p.attempt_id AND t.student_id = $1 AND NOT p.is_completed
+        AND NOT EXISTS (SELECT 1 FROM plan_card x JOIN card c ON c.card_id = x.card_id
+                         WHERE x.plan_id = p.plan_id AND NOT x.is_completed AND c.is_active)`,
+    [userId],
+  );
+}
+
+/** Brings the student's attempts and plans up to date with what has arrived. Returns the attempts it graded. */
+export async function settleAttempts(client: PoolClient, userId: number): Promise<string[]> {
+  const graded = await gradeAttempts(client, userId);
+  if (graded.length) await createPlans(client, graded);
+  await advancePlans(client, userId);
+  return graded;
 }

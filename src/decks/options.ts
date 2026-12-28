@@ -3,7 +3,7 @@
 import type { PoolClient } from 'pg';
 
 export type Option = { text: string; isCorrect: boolean };
-type OptionCard = { type: string; unitId: number | null; back: string; options: Option[] };
+type OptionCard = { type: string; unitId: number | null; front: string; back: string; options: Option[] };
 
 const OPTIONS_PER_CARD = 4;
 /** card_option.text is VARCHAR(255): a longer answer cannot be an option. */
@@ -23,6 +23,7 @@ export const isAnswerable = (alias: string) => `(${alias}.is_active AND ${alias}
 /**
  * The options of each active card of a deck, in the same order: the ones it has first, then what it needs to reach four.
  * The added ones come from the cards that follow it, those of its unit first, so neighbours do not share the same three.
+ * The answers of another card with the same question are right too, so they are never a wrong option.
  * A card that cannot reach four keeps what it had.
  */
 export function completeOptions(cards: OptionCard[]): Option[][] {
@@ -30,11 +31,17 @@ export function completeOptions(cards: OptionCard[]): Option[][] {
     const text = c.type === 'basic' || c.type === 'cloze' ? (correctOf(c.options)?.text ?? c.back) : null;
     return text !== null && fits(text) ? { text, key: optionKey(text) } : null;
   });
+  const questions = cards.map((c) => optionKey(c.front));
   return cards.map((card, index) => {
     const own = answers[index];
     if (!own || card.options.length >= OPTIONS_PER_CARD) return card.options;
     const options = correctOf(card.options) ? [...card.options] : [...card.options, { text: own.text, isCorrect: true }];
     const used = new Set([own.key, optionKey(card.back), ...options.map((o) => optionKey(o.text))]);
+    cards.forEach((other, i) => {
+      if (questions[i] !== questions[index]) return;
+      used.add(optionKey(other.back));
+      if (answers[i]) used.add(answers[i].key);
+    });
     for (const sameUnit of [true, false]) {
       for (let step = 1; step < cards.length && options.length < OPTIONS_PER_CARD; step += 1) {
         const at = (index + step) % cards.length;
@@ -79,7 +86,7 @@ export async function insertOptions(client: PoolClient, options: (Option & { car
  */
 export async function completeDeckOptions(client: PoolClient, deckId: number) {
   const { rows: cards } = await client.query<OptionCard & { cardId: number }>(
-    `SELECT c.card_id AS "cardId", c.type, c.unit_id AS "unitId", c.back,
+    `SELECT c.card_id AS "cardId", c.type, c.unit_id AS "unitId", c.front, c.back,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('text', o.text, 'isCorrect', o.is_correct) ORDER BY o.option_id)
                         FROM card_option o WHERE o.card_id = c.card_id), '[]') AS options
        FROM card c WHERE c.deck_id = $1 AND c.is_active ORDER BY c.card_id`,

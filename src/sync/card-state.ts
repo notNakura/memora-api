@@ -1,9 +1,12 @@
 // Conflict rule 1 (RNF-11): review_log only grows and card_state is computed here from it (replay.ts), whatever
 // the order in which the phones send their reviews. The card_state a phone uploads is only compared with the result.
+// The answers of an assessment become reviews here, when it is graded: the phones do not send them.
+import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { reviewedCard } from '../decks/asked-cards.js';
 import { type CardMemory, LEECH_LAPSES, targetRetention } from './fsrs.js';
 import { SCOPE } from './pull.js';
-import { type LoggedReview, replay, sameProgress } from './replay.js';
+import { applyLogged, type LoggedReview, memoryBefore, replay, sameProgress } from './replay.js';
 
 const CARD_STATE_COLUMNS = [
   'status', 'stability', 'difficulty', 'format', 'last_review_at', 'due_at', 'lapses', 'avg_response_ms', 'is_leech',
@@ -15,6 +18,8 @@ export type PushedCards = {
   reviews: Map<number, Set<string>>;
   /** Last card_state the phone sent for a card that has a history. */
   states: Map<number, { changeId: number; payload: Record<string, unknown> }>;
+  /** attempt_id of the attempts graded in this batch. */
+  graded: string[];
 };
 
 /**
@@ -86,7 +91,7 @@ async function loadStates(client: PoolClient, studentId: number, cardIds: number
 
 type LogRow = Omit<LoggedReview, 'at' | 'added'> & { cardId: number; reviewId: string; atMs: number };
 
-async function loadHistory(client: PoolClient, studentId: number, added: PushedCards['reviews']) {
+async function loadHistory(client: PoolClient, studentId: number, cardIds: number[], added: PushedCards['reviews']) {
   const { rows } = await client.query<LogRow>(
     `SELECT card_id AS "cardId", review_id AS "reviewId", source, rating, applied_rating AS "appliedRating",
             response_time_ms AS "responseTimeMs", ${millis('occurred_at')} AS "atMs", elapsed_days::float8 AS "elapsedDays",
@@ -94,13 +99,84 @@ async function loadHistory(client: PoolClient, studentId: number, added: PushedC
             new_difficulty::float8 AS "newDifficulty"
        FROM review_log WHERE student_id = $1 AND card_id = ANY($2) AND source <> 'practice'
       ORDER BY occurred_at, review_id`,
-    [studentId, [...added.keys()]],
+    [studentId, cardIds],
   );
-  const history = new Map<number, LoggedReview[]>([...added.keys()].map((id) => [id, []]));
+  const history = new Map<number, LoggedReview[]>(cardIds.map((id) => [id, []]));
   for (const { cardId, reviewId, atMs, ...row } of rows) {
-    history.get(cardId)!.push({ ...row, at: new Date(atMs), added: added.get(cardId)!.has(reviewId) });
+    history.get(cardId)!.push({ ...row, at: new Date(atMs), added: added.get(cardId)?.has(reviewId) ?? false });
   }
   return history;
+}
+
+/** Time of a question the student did not answer: the first review of a card needs one. */
+const UNANSWERED_MS = 30_000;
+
+type Result = Pick<LoggedReview, 'source' | 'rating' | 'responseTimeMs'> & { attemptId: string; cardId: number; atMs: number };
+
+/** One review per question of the graded attempts whose assessment updates the cards, dated when the attempt ended. */
+async function loadResults(client: PoolClient, attemptIds: string[]) {
+  if (!attemptIds.length) return [];
+  const { rows } = await client.query<Result>(
+    `SELECT t.attempt_id AS "attemptId", ${reviewedCard('q')} AS "cardId", ${millis('t.finished_at')} AS "atMs",
+            CASE a.type WHEN 'diagnostic' THEN 'diagnostic' ELSE 'assessment' END AS source,
+            CASE WHEN r.is_correct THEN 3 ELSE 1 END AS rating,
+            COALESCE(NULLIF(r.response_time_ms, 0), ${UNANSWERED_MS}) AS "responseTimeMs"
+       FROM attempt t
+       JOIN assessment a ON a.assessment_id = t.assessment_id AND a.updates_cards
+       JOIN question q ON q.assessment_id = a.assessment_id
+       LEFT JOIN answer r ON r.attempt_id = t.attempt_id AND r.question_id = q.question_id
+      WHERE t.attempt_id = ANY($1) ORDER BY t.finished_at, q.position`,
+    [attemptIds],
+  );
+  return rows;
+}
+
+/** Writes the results in review_log, with what the phone computes for any other review, and adds them to `history`. */
+async function logResults(
+  client: PoolClient,
+  studentId: number,
+  results: Result[],
+  history: Map<number, LoggedReview[]>,
+  states: Map<number, CardMemory>,
+  retentionOf: Awaited<ReturnType<typeof loadRetention>>,
+) {
+  const rows = results.map(({ attemptId, cardId, atMs, ...answer }) => {
+    const at = new Date(atMs);
+    const reviews = history.get(cardId)!;
+    const before = memoryBefore(states.get(cardId) ?? null, reviews, at, retentionOf(cardId));
+    const { memory, appliedRating, elapsedDays, retrievability } = applyLogged(before, { ...answer, at }, retentionOf(cardId));
+    const next = reviews.findIndex((r) => r.at > at);
+    reviews.splice(next < 0 ? reviews.length : next, 0, {
+      ...answer,
+      at,
+      appliedRating,
+      elapsedDays,
+      hadMemory: retrievability !== null,
+      newStability: memory.stability!,
+      newDifficulty: memory.difficulty!,
+      added: true,
+    });
+    return {
+      review_id: randomUUID(),
+      student_id: studentId,
+      card_id: cardId,
+      attempt_id: attemptId,
+      occurred_at: at,
+      source: answer.source,
+      rating: answer.rating,
+      applied_rating: appliedRating,
+      response_time_ms: answer.responseTimeMs,
+      elapsed_days: elapsedDays,
+      retrievability,
+      new_stability: memory.stability,
+      new_difficulty: memory.difficulty,
+    };
+  });
+  const columns = Object.keys(rows[0]).join(', ');
+  await client.query(
+    `INSERT INTO review_log (${columns}) SELECT ${columns} FROM jsonb_populate_recordset(NULL::review_log, $1)`,
+    [JSON.stringify(rows)],
+  );
 }
 
 /**
@@ -190,11 +266,13 @@ const uploadedProgress = (payload: Record<string, unknown>) =>
  * the result: the phone gets the server's state on its next pull. The caller holds the student's lock.
  */
 export async function recomputeCardStates(client: PoolClient, studentId: number, pushed: PushedCards) {
-  const reviewed = [...pushed.reviews.keys()];
+  const results = await loadResults(client, pushed.graded);
+  const reviewed = [...new Set([...pushed.reviews.keys(), ...results.map((r) => r.cardId)])];
   const states = await loadStates(client, studentId, [...new Set([...reviewed, ...pushed.states.keys()])]);
   if (reviewed.length) {
-    const history = await loadHistory(client, studentId, pushed.reviews);
+    const history = await loadHistory(client, studentId, reviewed, pushed.reviews);
     const retentionOf = await loadRetention(client, studentId, reviewed);
+    if (results.length) await logResults(client, studentId, results, history, states, retentionOf);
     const next = new Map<number, CardMemory>();
     const leeches: number[] = [];
     for (const [cardId, reviews] of history) {

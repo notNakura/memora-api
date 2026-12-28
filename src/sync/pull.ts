@@ -11,6 +11,7 @@
 // Never sent: email_code, audit_log, app_user.password_hash, other people's private rows.
 import type { Pool, PoolClient } from 'pg';
 import { rollback } from '../db.js';
+import { isAskedCopy, reviewedCard } from '../decks/asked-cards.js';
 import { publicName, VISIBLE_DECKS } from '../decks/visibility.js';
 
 /** What the phone keeps, on top of what the caller can see. */
@@ -31,6 +32,14 @@ my_assessment AS (
      OR (a.type = 'diagnostic' AND a.status <> 'draft' AND a.deck_id IN (SELECT deck_id FROM my_deck))
 ),
 all_deck AS (SELECT deck_id FROM my_deck UNION SELECT deck_id FROM my_assessment),
+-- The copy a question keeps of an edited card is only for who has that question: to anyone else, its author included,
+-- it would tell that the card is in an assessment.
+my_card AS (
+  SELECT c.card_id FROM card c
+  WHERE c.deck_id IN (SELECT deck_id FROM all_deck)
+    AND (c.is_active OR NOT ${isAskedCopy('c')}
+      OR c.card_id IN (SELECT card_id FROM question WHERE assessment_id IN (SELECT assessment_id FROM my_assessment)))
+),
 -- The caller's own progress counts only inside institutions where they are still an active member (a
 -- removed institution's data must not come back to the phone).
 inst_deck AS (SELECT deck_id FROM deck WHERE subject_id IN (SELECT subject_id FROM my_subject)),
@@ -61,8 +70,8 @@ const FULL_TABLES: Record<string, string> = {
   unit_unlock: `t.student_id = $1 AND t.unit_id IN (SELECT unit_id FROM unit
                  WHERE subject_id IN (SELECT subject_id FROM my_subject))`,
   deck: `t.deck_id IN (SELECT deck_id FROM all_deck)`,
-  card: `t.deck_id IN (SELECT deck_id FROM all_deck)`,
-  card_option: `t.card_id IN (SELECT card_id FROM card WHERE deck_id IN (SELECT deck_id FROM all_deck))`,
+  card: `t.card_id IN (SELECT card_id FROM my_card)`,
+  card_option: `t.card_id IN (SELECT card_id FROM my_card)`,
   // The section only learns about endorsed decks; what is pending or rejected stays between the author and the teacher.
   deck_endorsement: `t.section_id IN (SELECT section_id FROM my_section) AND t.deck_id IN (SELECT deck_id FROM visible_deck)
                  AND (t.status = 'approved' OR ${ENDORSEMENT_PARTY})`,
@@ -85,11 +94,13 @@ const PRIVATE_COLUMNS: Record<string, string[]> = { app_user: ['password_hash'],
 
 /**
  * Fields added or replaced: the phone has no app_user row to read the author's name from; a comment is for its author;
+ * review_card_id is the card an answer counts for, when the question keeps a copy of how it was;
  * the grade over 20 only leaves when the teacher chose to show it (the mastery always does: the phone computes it too).
  */
 const COMPUTED: Record<string, string> = {
   deck: `jsonb_build_object('author_name', (SELECT ${publicName('u')} FROM app_user u WHERE u.user_id = t.author_id))`,
   deck_endorsement: `jsonb_build_object('comment', CASE WHEN ${ENDORSEMENT_PARTY} THEN t.comment END)`,
+  question: `jsonb_build_object('review_card_id', ${reviewedCard('t')})`,
   attempt: `jsonb_build_object('grade', (SELECT CASE WHEN a.show_grade THEN t.grade END
                                        FROM assessment a WHERE a.assessment_id = t.assessment_id))`,
 };

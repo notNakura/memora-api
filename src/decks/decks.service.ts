@@ -5,6 +5,7 @@ import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import type { InstitutionScope } from '../scoping/index.js';
+import { keepAskedCards } from './asked-cards.js';
 import { visibilityChanged } from './endorsements.js';
 import { completeDeckOptions, completeOptions, followAnswer, insertOptions, type Option } from './options.js';
 import { type CardInput, cardError, type DeckPatch, type NewDeck } from './validation.js';
@@ -113,7 +114,8 @@ async function insertCards(client: PoolClient, authorId: number, deckId: number,
 
 /**
  * Past answers and challenges point to option_id, so options are corrected in place: the same text keeps its id,
- * the rest are paired (correct with correct) and only the surplus is deleted, if nobody could have chosen it.
+ * the rest are paired (correct with correct) and only the surplus is deleted, if nobody could have chosen it. The author
+ * may be a student: the message must not tell that the card is waiting in an assessment.
  */
 async function replaceOptions(client: PoolClient, index: number, current: Card, next: CardInput['options']) {
   const correctFirst = (a: { isCorrect: boolean }, b: { isCorrect: boolean }) => Number(b.isCorrect) - Number(a.isCorrect);
@@ -141,7 +143,7 @@ async function replaceOptions(client: PoolClient, index: number, current: Card, 
     [current.cardId],
   );
   if (used.rowCount) {
-    const message = 'ya se usó en una evaluación o un reto: puedes corregir sus opciones, pero no quitarlas.';
+    const message = 'ya está en uso y necesita sus cuatro opciones: puedes corregirlas, pero no quitarlas ni dejar una respuesta de más de 255 caracteres.';
     throw invalid(cardError(index, 'options', message));
   }
   await client.query('DELETE FROM card_option WHERE option_id = ANY($1)', [surplus]);
@@ -163,8 +165,13 @@ function withOptions(deck: Deck, { cards, deletedCardIds }: DeckPatch): CardInpu
   return edited.map((c) => ({ ...c, options: complete.get(c) ?? c.options }));
 }
 
-async function updateCards(client: PoolClient, deck: Deck, cards: CardInput[]) {
+async function updateCards(client: PoolClient, { userId, scope }: Actor, deck: Deck, cards: CardInput[]) {
   const current = new Map(deck.cards.map((c) => [c.cardId, c]));
+  const rewritten = cards.flatMap((card) => {
+    const before = current.get(card.cardId!);
+    return before && contentOf({ ...before, unitId: card.unitId }) !== contentOf(card) ? [before.cardId] : [];
+  });
+  const asked = await keepAskedCards(client, { userId, institutionId: scope.institutionId }, rewritten);
   for (const [index, card] of cards.entries()) {
     if (card.cardId === undefined) continue;
     const before = current.get(card.cardId);
@@ -175,7 +182,7 @@ async function updateCards(client: PoolClient, deck: Deck, cards: CardInput[]) {
         WHERE card_id = $1`,
       [card.cardId, card.type, card.unitId, card.front, card.back],
     );
-    await replaceOptions(client, index, before, card.options);
+    await replaceOptions(client, index, asked.has(card.cardId) ? { ...before, options: [] } : before, card.options);
   }
 }
 
@@ -358,7 +365,7 @@ export function createDecksService(pool: Pool) {
         );
         await visibilityChanged(client, deckId, deck.visibility, visibility);
         const cards = withOptions(deck, patch);
-        await updateCards(client, deck, cards);
+        await updateCards(client, actor, deck, cards);
         await insertCards(client, actor.userId, deckId, cards.filter((c) => c.cardId === undefined));
         if (patch.deletedCardIds.length) await deactivateCards(client, actor, deckId, patch.deletedCardIds);
         await completeDeckOptions(client, deckId); // the cards that were not sent

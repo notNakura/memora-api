@@ -32,17 +32,22 @@ const RELEARN_MS = 5 * 60_000;
 /** elapsed_days has two decimals: two phones that continued from the same review can differ in this much. */
 const ELAPSED_TOLERANCE_MS = 0.01 * DAY_MS;
 
+/** Answers of an assessment: right is Good and wrong is Again. */
+const isExam = ({ source }: Pick<LoggedReview, 'source'>) => source === 'assessment' || source === 'diagnostic';
+
 /**
- * One step of the replay. Every source follows the common rule for now; the own rules of the challenge and the
- * assessments (docs/05_logica_fsrs.md) belong here, by `review.source`.
+ * One review with the rule of its source (docs/05_logica_fsrs.md); the one of the challenge belongs here too. Reading
+ * an exam question takes longer than recalling a card, so its time neither turns a Good into a Hard nor moves the
+ * average: it only counts as the first average of the card.
  */
-function step(memory: CardMemory, review: LoggedReview, retentionAt: RetentionAt): CardMemory {
-  const { rating, responseTimeMs, at } = review;
-  return applyReview(memory, { rating, responseTimeMs, at, retention: retentionAt(at) }).memory;
+export function applyLogged(memory: CardMemory, review: Pick<LoggedReview, 'source' | 'rating' | 'responseTimeMs' | 'at'>, retentionAt: RetentionAt) {
+  const { rating, at } = review;
+  const responseTimeMs = isExam(review) ? (memory.avgResponseMs ?? review.responseTimeMs) : review.responseTimeMs;
+  return applyReview(memory, { rating, responseTimeMs, at, retention: retentionAt(at) });
 }
 
 const play = (from: CardMemory, reviews: LoggedReview[], retentionAt: RetentionAt) =>
-  reviews.reduce((memory, review) => step(memory, review, retentionAt), from);
+  reviews.reduce((memory, review) => applyLogged(memory, review, retentionAt).memory, from);
 
 /** Same position in the history. The retention only moves due_at, so due_at is not compared. */
 export const sameProgress = (a: CardMemory, b: CardMemory) =>
@@ -61,6 +66,7 @@ function memoryAfter(review: LoggedReview, lost: LostHistory, retentionAt: Reten
   // Hard keeps a card in learning; the other successes take it out.
   const learning = failed || (wasLearning && review.appliedRating === 2);
   const averageBefore = average ?? review.responseTimeMs;
+  const time = isExam(review) ? averageBefore : review.responseTimeMs;
   const untilDue = learning ? RELEARN_MS : intervalFor(review.newStability, retentionAt(review.at)) * DAY_MS;
   return {
     status: learning ? 'learning' : mastered && review.newStability > MASTERED_STABILITY_DAYS ? 'mastered' : 'review',
@@ -70,7 +76,7 @@ function memoryAfter(review: LoggedReview, lost: LostHistory, retentionAt: Reten
     lastReviewAt: review.at,
     dueAt: new Date(review.at.getTime() + untilDue),
     lapses: lapses + (failed ? 1 : 0),
-    avgResponseMs: Math.max(1, Math.round(averageBefore + 0.25 * (review.responseTimeMs - averageBefore))),
+    avgResponseMs: Math.max(1, Math.round(averageBefore + 0.25 * (time - averageBefore))),
     isLeech: lapses + (failed ? 1 : 0) >= LEECH_LAPSES,
   };
 }
@@ -88,7 +94,7 @@ function startWithoutHistory(current: CardMemory, reviews: LoggedReview[], reten
 
   const lapses = current.lapses - known.filter((r) => r.rating === 1).length;
   // Inverse of the moving average: average + 0.25 · (time − average).
-  const average = known.reduceRight((avg, r) => Math.max(1, (4 * avg - r.responseTimeMs) / 3), current.avgResponseMs);
+  const average = known.reduceRight((avg, r) => (isExam(r) ? avg : Math.max(1, (4 * avg - r.responseTimeMs) / 3)), current.avgResponseMs);
 
   const baseOf = (r: LoggedReview) => r.at.getTime() - r.elapsedDays * DAY_MS;
   const start = reviews.find(
@@ -116,6 +122,15 @@ function rebuild(reviews: LoggedReview[], retentionAt: RetentionAt): CardMemory 
   if (!reviews[0]?.hadMemory) return play(NEW_CARD, reviews, retentionAt);
   const lost = { lapses: 0, average: null, wasLearning: false, mastered: false };
   return play(memoryAfter(reviews[0], lost, retentionAt), reviews.slice(1), retentionAt);
+}
+
+/** What the card was just before `at`: where the server starts to compute a review that the phone does not send. */
+export function memoryBefore(current: CardMemory | null, reviews: LoggedReview[], at: Date, retentionAt: RetentionAt): CardMemory {
+  const earlier = reviews.filter((r) => r.at < at);
+  const later = reviews.find((r) => !r.added && r.at >= at);
+  if (!later) return replay(current, earlier, retentionAt);
+  // The stored state already counts later reviews. If what came before is lost, that state is the closest thing left.
+  return !earlier.length && later.hadMemory && current ? current : rebuild(earlier, retentionAt);
 }
 
 /** Memory of a card after `reviews`: its whole scheduling history in chronological order, with the new ones marked. */

@@ -19,6 +19,7 @@ con zod y pruebas con Vitest y Supertest.
 - Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
+  Corregir una tarjeta que ya se preguntó en una evaluación no cambia esa pregunta ni sus notas.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
 - Lectura completa, aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
 - Evaluaciones del profesor sobre un mazo asignado a su sección, con una pregunta de cuatro opciones por tarjeta.
@@ -27,6 +28,10 @@ con zod y pruebas con Vitest y Supertest.
   Las preguntas dejan de poder cambiarse cuando abre.
 - Calificación de los intentos en el servidor a partir de las opciones elegidas. Un intento vale si empezó antes del
   cierre, aunque llegue después, y la nota solo se envía al estudiante si el profesor decidió mostrarla.
+  Si la evaluación lo indica, cada acierto cuenta como Bien y cada fallo devuelve la tarjeta a Aprendiendo.
+- Tiempo extra o reapertura para un estudiante, con su justificación en la bitácora.
+- Plan de refuerzo de 3 días con las tarjetas falladas cuando no se alcanza el mínimo; al completarlo se habilita el
+  segundo intento, si la evaluación lo permite.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
   Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
