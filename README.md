@@ -30,6 +30,8 @@ con zod y pruebas con Vitest y Supertest.
   cierre, aunque llegue después, y la nota solo se envía al estudiante si el profesor decidió mostrarla.
   Si la evaluación lo indica, cada acierto cuenta como Bien y cada fallo devuelve la tarjeta a Aprendiendo.
 - Tiempo extra o reapertura para un estudiante, con su justificación en la bitácora.
+- Notas de una evaluación para su profesor (`GET /institutions/:id/assessments/:id/grades`) y el mismo listado en CSV
+  para Excel (`…/grades.csv`). Si hay dos intentos, cuenta el de mayor dominio.
 - Plan de refuerzo de 3 días con las tarjetas falladas cuando no se alcanza el mínimo; al completarlo se habilita el
   segundo intento, si la evaluación lo permite.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
