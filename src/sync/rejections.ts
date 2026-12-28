@@ -16,6 +16,7 @@ export const REASONS = {
   noRetake: 'Todavía no tienes un segundo intento en esta evaluación.',
   attemptTaken: 'Ese intento ya se había registrado.',
   attemptFinished: 'Ese intento ya había terminado: no admite más respuestas.',
+  attemptVoided: 'Este intento se anuló en tu sección y ya no cuenta. Mira en Evaluar si puedes presentar la evaluación otra vez.',
   invalid: 'Los datos de este cambio no son válidos.',
 } as const;
 

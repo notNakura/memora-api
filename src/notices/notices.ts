@@ -86,6 +86,26 @@ export async function notifyClosing(pool: Pool, userId: number) {
   });
 }
 
+/** Tells the student that their attempt no longer counts, and whether they can start another one now. */
+export async function notifyVoided(client: PoolClient, assessmentId: number, studentId: number) {
+  const { rows } = await client.query<{ title: string; subjectName: string; closesAt: string; isOpen: boolean }>(
+    `SELECT a.title, su.name AS "subjectName", to_jsonb(c.closes_at) AS "closesAt", c.closes_at > LOCALTIMESTAMP AS "isOpen"
+       ${STUDENTS}
+       JOIN assessment a ON a.section_id = s.section_id
+       LEFT JOIN assessment_exception x ON x.assessment_id = a.assessment_id AND x.student_id = n.student_id
+      CROSS JOIN LATERAL (SELECT GREATEST(a.closes_at, x.new_closes_at) AS closes_at) c
+      WHERE a.assessment_id = $1 AND n.student_id = $2`,
+    [assessmentId, studentId],
+  );
+  for (const { title, subjectName, closesAt, isOpen } of rows) {
+    const next = isOpen ? `Puedes empezar otro: cierra ${when(closesAt)}` : 'Ya cerró: pide otro plazo para presentarla.';
+    await client.query(
+      `INSERT INTO notification (user_id, type, title, body, link) VALUES ($1, 'new_assessment', 'Intento anulado', $2, $3)`,
+      [studentId, fit(`Se anuló tu intento de ${nameOf(title, subjectName)}. ${next}`, 200), `evaluacion/${assessmentId}`],
+    );
+  }
+}
+
 /** Call it with the attempts that have just been graded, which happens once. Only when the teacher shows the grade. */
 export async function notifyGraded(client: PoolClient, attemptIds: string[]) {
   await client.query(

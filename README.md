@@ -33,6 +33,9 @@ con zod y pruebas con Vitest y Supertest.
 - Notas de una evaluación para su profesor (`GET /institutions/:id/assessments/:id/grades`) y el mismo listado en CSV
   para Excel (`…/grades.csv`). Si hay dos intentos, cuenta el de mayor dominio. También se consultan las de secciones
   archivadas, que se listan con `GET /institutions/:id/assessments?archived=true`.
+- Anulación de un intento sin terminar (`DELETE …/assessments/:id/attempts/:attemptId`), para quien perdió el teléfono donde lo
+  empezó. Notas muestra cuáles hay y si ya se acabó su tiempo. El intento se borra y queda en la bitácora, que también sirve para
+  rechazar lo que envíe después ese teléfono; `/sync/pull` lo informa en `voided_attempt`. El estudiante recibe un aviso.
 - Plan de refuerzo de 3 días con las tarjetas falladas cuando no se alcanza el mínimo; al completarlo se habilita el
   segundo intento, si la evaluación lo permite.
 - Reportes de error abiertos y tarjetas problemáticas (8 fallos o más) para el autor del mazo y, solo como consulta, para el

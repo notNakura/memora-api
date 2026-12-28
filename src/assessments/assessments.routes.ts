@@ -14,6 +14,7 @@ import { createLifecycleService } from './lifecycle.service.js';
 import { createQuestionsService } from './questions.service.js';
 import {
   addQuestionsSchema,
+  attemptId,
   createAssessmentSchema,
   exceptionSchema,
   id,
@@ -23,6 +24,7 @@ import {
   reopenSchema,
   updateAssessmentSchema,
 } from './validation.js';
+import { createVoidedAttemptsService } from './voided-attempts.js';
 
 const PATH = '/institutions/:institutionId/assessments';
 const ONE = `${PATH}/:assessmentId`;
@@ -30,6 +32,7 @@ const ONE = `${PATH}/:assessmentId`;
 const params = z.object({ assessmentId: id('La evaluación no es válida.') });
 const questionParams = params.extend({ questionId: id('La pregunta no es válida.') });
 const studentParams = params.extend({ studentId: id('El estudiante no es válido.') });
+const attemptParams = params.extend({ attemptId });
 const actorOf = (req: Request) => ({ userId: req.userId!, institutionId: req.scope!.institutionId });
 const idOf = (req: Request) => parseBody(params, req.params).assessmentId;
 
@@ -42,6 +45,7 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
   const questions = createQuestionsService(pool);
   const exceptions = createExceptionsService(pool);
   const grades = createGradesService(pool);
+  const voidedAttempts = createVoidedAttemptsService(pool);
   router.use(
     PATH,
     requireAuth(auth),
@@ -103,6 +107,13 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
     const assessmentId = idOf(req);
     const csv = await grades.csv(actorOf(req), assessmentId);
     res.attachment(`notas-evaluacion-${assessmentId}.csv`).type('text/csv').send(csv);
+  });
+
+  /** Only one in progress. The student can then start again, while the assessment is open for them. */
+  router.delete(`${ONE}/attempts/:attemptId`, async (req, res) => {
+    const { assessmentId, attemptId } = parseBody(attemptParams, req.params);
+    await voidedAttempts.void(actorOf(req), assessmentId, attemptId);
+    res.status(204).end();
   });
 
   router.get(`${ONE}/available-cards`, async (req, res) => {

@@ -1,6 +1,7 @@
 // Attempts and answers that arrive by /sync/push (CU-13, RF-19, RNF-11). The phone says what the student chose and when;
 // whether it is right, the mastery and the grade are always computed here, once, when the attempt is finished.
 import type { PoolClient } from 'pg';
+import { hadFirstVoided, isVoided } from '../assessments/voided-attempts.js';
 import { reviewedCard } from '../decks/asked-cards.js';
 import { STUDIABLE_CARDS } from '../decks/visibility.js';
 import { notifyGraded } from '../notices/notices.js';
@@ -23,9 +24,15 @@ async function assertStudiable(client: PoolClient, assessmentId: unknown, userId
   if (!rowCount) reject(REASONS.deckNotVisible);
 }
 
+/** The phone of an attempt its teacher voided may send any part of it, again or for the first time. */
+export async function assertNotVoided(client: PoolClient, attemptId: unknown, userId: number) {
+  if (await isVoided(client, attemptId, userId)) reject(REASONS.attemptVoided);
+}
+
 /**
  * Never a draft. Valid when it started after the opening and before the closing date, or the one granted to this student
- * if it is later, however late it arrives (rule 2 of docs/07_sincronizacion.md).
+ * if it is later, however late it arrives (rule 2 of docs/07_sincronizacion.md). When a first attempt was voided, its
+ * phone may also bring a second one that followed it: that one does not follow the first attempt that counts now.
  */
 async function assertAllowed(client: PoolClient, payload: Payload, userId: number) {
   const { rows } = await client.query<Record<'allowed' | 'diagnostic' | 'suspended' | 'early' | 'late' | 'retake', boolean>>(
@@ -39,6 +46,7 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
                SELECT 1 FROM attempt t WHERE t.assessment_id = a.assessment_id AND t.student_id = $2
                   AND t.attempt_number = 1 AND t.mastery_pct < a.min_mastery * 100
                   AND NOT EXISTS (SELECT 1 FROM reinforcement_plan p WHERE p.attempt_id = t.attempt_id AND NOT p.is_completed)
+                  AND ($3::timestamp >= t.finished_at OR NOT ${hadFirstVoided('a.assessment_id', '$2')})
             ) AS retake
        FROM assessment a
        JOIN deck d ON d.deck_id = a.deck_id
@@ -73,6 +81,7 @@ export async function updateAttempt(client: PoolClient, payload: Payload, userId
     'SELECT finished_at IS NOT NULL AS finished FROM attempt WHERE attempt_id = $1 AND student_id = $2',
     [payload.attempt_id, userId],
   );
+  if (!rows[0]) await assertNotVoided(client, payload.attempt_id, userId);
   if (!rows[0]) return reject(REASONS.notFound);
   if (rows[0].finished) return 'duplicate';
   await client.query(
@@ -88,6 +97,7 @@ export async function updateAttempt(client: PoolClient, payload: Payload, userId
 export async function addAttempt(client: PoolClient, payload: Payload, userId: number): Promise<Status> {
   const own = await client.query('SELECT 1 FROM attempt WHERE attempt_id = $1 AND student_id = $2', [payload.attempt_id, userId]);
   if (own.rowCount) return payload.finished_at ? updateAttempt(client, payload, userId) : 'duplicate';
+  await assertNotVoided(client, payload.attempt_id, userId);
   // Only the numbers themselves: PostgreSQL also reads a text like '0_2' as 2, and that would skip the rules of the second.
   if (![1, 2].includes((payload.attempt_number ?? 1) as number)) reject(REASONS.invalid);
   assertDate(payload.started_at);
@@ -114,6 +124,7 @@ export async function addAnswer(client: PoolClient, payload: Payload, userId: nu
     [payload.attempt_id, userId, payload.question_id, optionId],
   );
   const row = rows[0];
+  if (!row) await assertNotVoided(client, payload.attempt_id, userId);
   if (!row?.asked) return reject(REASONS.notFound);
   if (row.answered) return 'duplicate';
   if (row.graded) reject(REASONS.attemptFinished);
