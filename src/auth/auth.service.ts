@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
-import { type EmailCodes, MAX_ATTEMPTS } from './email-codes.js';
+import { type EmailCodes, MAX_ATTEMPTS, resendTooSoon } from './email-codes.js';
 import type { Mailer } from './mailer.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 import type { TokenPair, TokenService } from './tokens.js';
@@ -202,8 +202,8 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
         // The upsert locks the existing row, so concurrent registrations run one after another.
         const id = await users.createOrClaimUnverified(client, email, passwordHash);
         if (id === null) throw emailTaken();
-        if ((await codes.resendWaitSeconds(client, id)) > 0) return { userId: id, sendCode: false };
-        await codes.replaceVerifyCode(client, id, code);
+        if ((await codes.resendWaitSeconds(client, id, 'verify_email')) > 0) return { userId: id, sendCode: false };
+        await codes.replaceCode(client, id, 'verify_email', code);
         return { userId: id, sendCode: true };
       });
       if (sendCode) await mailer.sendVerificationCode(email, code);
@@ -217,7 +217,7 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
         const user = await users.findById(userId, client);
         if (!user) throw sessionExpired();
         if (user.email_verified_at !== null) return null;
-        const row = await codes.latestVerifyCodeForUpdate(client, userId);
+        const row = await codes.latestCodeForUpdate(client, userId, 'verify_email');
         if (!row || row.expired || row.attempts >= MAX_ATTEMPTS) return codeExpired();
         if (!codes.matches(row, userId, code)) {
           const left = MAX_ATTEMPTS - (await codes.countFailure(client, row.code_id));
@@ -246,17 +246,9 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
         const user = await users.findById(userId, client);
         if (!user) throw sessionExpired();
         if (user.email_verified_at !== null) return null; // nothing to verify
-        const wait = await codes.resendWaitSeconds(client, userId);
-        if (wait > 0) {
-          throw new ApiError(
-            429,
-            'RESEND_TOO_SOON',
-            `Espera ${wait} segundos antes de pedir otro código.`,
-            undefined,
-            { retryAfter: wait },
-          );
-        }
-        await codes.replaceVerifyCode(client, userId, code);
+        const wait = await codes.resendWaitSeconds(client, userId, 'verify_email');
+        if (wait > 0) throw resendTooSoon(wait);
+        await codes.replaceCode(client, userId, 'verify_email', code);
         return user.email;
       });
       if (email) await mailer.sendVerificationCode(email, code);

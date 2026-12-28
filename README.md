@@ -11,7 +11,9 @@ con zod y pruebas con Vitest y Supertest.
 ## Qué ofrece
 
 - Registro, verificación del correo por código, inicio de sesión y renovación de la sesión.
-- Límite de intentos en el inicio de sesión, el registro y los códigos de ingreso.
+- Recuperación de la contraseña con un código enviado al correo, pedido por la persona o por el administrador de su
+  institución. Al cambiarla se cierran las sesiones anteriores.
+- Límite de intentos en el inicio de sesión, el registro, la recuperación de la contraseña y los códigos de ingreso.
 - Ingreso a secciones e instituciones por código, según su modo de ingreso (abierto, con aprobación o solo inscritos).
 - Registro de instituciones, administración de áreas, usuarios, lista de inscritos (CSV), moderación y bitácora.
 - Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor.
@@ -22,7 +24,7 @@ Cada consulta se limita a la institución activa y al rol de quien la hace.
 
 ## Cómo ejecutarlo
 
-Necesitas Node.js 20 o superior y Docker.
+Necesitas Node.js 22.12 o superior (versiones 22, 24 o 26 en adelante, las que admite Vitest) y Docker.
 
 ```bash
 npm install
@@ -33,7 +35,8 @@ npm run dev            # servidor en http://localhost:3000
 
 La base de datos se crea con `db/schema.sql`, que incluye datos de ejemplo.
 
-Mientras no haya una cuenta de correo configurada, el código de verificación se muestra en la consola del servidor.
+Mientras no haya una cuenta de correo configurada, los códigos de verificación y de cambio de contraseña se
+muestran en la consola del servidor.
 
 ## Pruebas
 

@@ -15,14 +15,20 @@ const schema = readFileSync(new URL('../db/schema.sql', import.meta.url), 'utf8'
 /** Captures the codes instead of sending emails. */
 export function createFakeMailer() {
   const sent: { email: string; code: string }[] = [];
+  const resets: { email: string; code: string }[] = [];
   const mailer: Mailer = {
     async sendVerificationCode(email, code) {
       sent.push({ email, code });
+    },
+    async sendPasswordResetCode(email, code) {
+      resets.push({ email, code });
     },
   };
   return {
     mailer,
     sent,
+    /** Password reset codes. */
+    resets,
     lastCode(email: string) {
       const found = sent.filter((s) => s.email === email).at(-1);
       if (!found) throw new Error(`no code sent to ${email}`);

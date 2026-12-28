@@ -2,7 +2,17 @@ import { Router, type RequestHandler } from 'express';
 import { ApiError } from '../http/errors.js';
 import type { AuthLimiters } from '../http/rate-limit.js';
 import type { AuthService } from './auth.service.js';
-import { loginSchema, parseBody, profileSchema, refreshSchema, registerSchema, verifyEmailSchema } from './validation.js';
+import type { PasswordResetService } from './password-reset.js';
+import {
+  forgotPasswordSchema,
+  loginSchema,
+  parseBody,
+  profileSchema,
+  refreshSchema,
+  registerSchema,
+  resetPasswordSchema,
+  verifyEmailSchema,
+} from './validation.js';
 
 declare module 'express-serve-static-core' {
   interface Request {
@@ -40,7 +50,7 @@ export function requireCompleteProfile(auth: AuthService): RequestHandler[] {
 /** Client address; behind a proxy it depends on the "trust proxy" setting. */
 export const clientIp = (ip: string | undefined) => ip ?? 'unknown';
 
-export function authRouter(auth: AuthService, limits: AuthLimiters): Router {
+export function authRouter(auth: AuthService, resets: PasswordResetService, limits: AuthLimiters): Router {
   const router = Router();
   const signedIn = requireAuth(auth);
 
@@ -89,6 +99,43 @@ export function authRouter(auth: AuthService, limits: AuthLimiters): Router {
         limits.loginFailuresPerEmail.release(email);
       }
     }
+  });
+
+  router.post('/auth/password/forgot', async (req, res) => {
+    const { email } = parseBody(forgotPasswordSchema, req.body);
+    const ip = clientIp(req.ip);
+    limits.forgotPerIp.check(ip);
+    limits.forgotPerEmail.check(email);
+    limits.forgotPerIp.hit(ip);
+    limits.forgotPerEmail.hit(email);
+    // Answered before looking the account up: neither the answer nor its time tells whether it exists.
+    res.status(204).end();
+    resets.request(email).catch((err) => console.error('Password reset request failed:', err));
+  });
+
+  router.post('/auth/password/reset', async (req, res) => {
+    const { email, code, password } = parseBody(resetPasswordSchema, req.body);
+    const ip = clientIp(req.ip);
+    // Same scheme as the sign in: reserve the attempt first, give it back unless the code was wrong.
+    limits.resetFailuresPerIp.check(ip);
+    limits.resetFailuresPerEmail.check(email);
+    limits.resetFailuresPerIp.hit(ip);
+    limits.resetFailuresPerEmail.hit(email);
+    let wrongCode = false;
+    try {
+      await resets.reset(email, code, password);
+    } catch (err) {
+      wrongCode = err instanceof ApiError && err.code === 'CODE_INVALID';
+      throw err;
+    } finally {
+      if (!wrongCode) {
+        limits.resetFailuresPerIp.release(ip);
+        limits.resetFailuresPerEmail.release(email);
+      }
+    }
+    // Whoever forgot the password probably failed to sign in several times: let the owner in now.
+    limits.loginFailuresPerEmail.clear(email);
+    res.status(204).end();
   });
 
   router.post('/auth/refresh', async (req, res) => {

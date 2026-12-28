@@ -5,6 +5,7 @@ import { authRouter } from './auth/auth.routes.js';
 import { createAuthService } from './auth/auth.service.js';
 import { createEmailCodes } from './auth/email-codes.js';
 import { ConsoleMailer, type Mailer } from './auth/mailer.js';
+import { createPasswordResetService } from './auth/password-reset.js';
 import { createTokenService } from './auth/tokens.js';
 import { createUserRepository } from './auth/user.repository.js';
 import type { Config } from './config.js';
@@ -39,13 +40,11 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
     access: config.accessTokenTtl,
     refresh: config.refreshTokenTtl,
   });
-  const auth = createAuthService({
-    pool,
-    users: createUserRepository(pool),
-    codes: createEmailCodes(config.jwtSecret),
-    tokens,
-    mailer: deps.mailer ?? new ConsoleMailer(),
-  });
+  const users = createUserRepository(pool);
+  const codes = createEmailCodes(config.jwtSecret);
+  const mailer = deps.mailer ?? new ConsoleMailer();
+  const auth = createAuthService({ pool, users, codes, tokens, mailer });
+  const resets = createPasswordResetService({ pool, users, codes, mailer });
 
   const app = express();
   app.disable('x-powered-by');
@@ -59,7 +58,8 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
     res.json({ ok: true });
   });
   const rateLimits = deps.rateLimits ?? 'default';
-  app.use(authRouter(auth, createAuthLimiters(rateLimits, deps.now)));
+  const authLimits = createAuthLimiters(rateLimits, deps.now);
+  app.use(authRouter(auth, resets, authLimits));
   app.use(meRouter(auth));
   // One lockout shared by section and institution codes (RNF-14).
   const joinLimits = createJoinLimiters(rateLimits, deps.now);
@@ -68,7 +68,7 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   app.use(syncRouter(auth, pool));
   app.use(scopedRouter({ auth, pool }));
   app.use(academicRouter({ auth, pool }));
-  app.use(adminRouter({ auth, pool }));
+  app.use(adminRouter({ auth, resets, limits: authLimits, pool }));
   app.use(teacherRouter({ auth, pool }));
   app.use(decksRouter({ auth, pool }));
 
