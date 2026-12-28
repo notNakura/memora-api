@@ -9,6 +9,7 @@ export const REASONS = {
   notFound: 'No encontramos el registro relacionado con este cambio.',
   noAccess: 'No tienes acceso a esa evaluación.',
   deckNotVisible: 'Ese mazo ya no está disponible para ti.',
+  cardGone: 'Esa tarjeta ya no está en el mazo.',
   suspended: 'La institución está suspendida: no acepta cambios.',
   early: 'La evaluación todavía no había abierto cuando empezaste el intento.',
   late: 'La evaluación ya había cerrado cuando empezaste el intento.',

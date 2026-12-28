@@ -28,7 +28,7 @@ export type ReportedCard = AttendedCard & {
   lastReportId: number;
   /** False for inappropriate content alone: the administrator closes it, or its author could hide it from them. */
   canDismiss: boolean;
-  /** Open reports, newest first. */
+  /** Open reports, newest first. Only the day: next to the last review of each student, the time would tell who reported. */
   reports: { reason: string; description: string | null; reportedAt: string; daysAgo: number }[];
 };
 export type ProblemCard = AttendedCard & { studentCount: number };
@@ -58,7 +58,7 @@ export function createReportsService(pool: Pool) {
         pool.query<ReportedCard>(
           `SELECT ${CARD}, count(DISTINCT r.reporter_id)::int AS "reporterCount", max(r.report_id) AS "lastReportId",
                   d.author_id = $1 AND bool_or(r.reason <> 'inappropriate') AS "canDismiss",
-                  jsonb_agg(jsonb_build_object('reason', r.reason, 'description', r.description, 'reportedAt', ${REPORTED_AT},
+                  jsonb_agg(jsonb_build_object('reason', r.reason, 'description', r.description, 'reportedAt', ${localDateOf(REPORTED_AT)},
                     'daysAgo', ${LOCAL_TODAY} - ${localDateOf(REPORTED_AT)}) ORDER BY r.report_id DESC) AS reports
              ${attended(`JOIN error_report r ON r.card_id = c.card_id AND r.status = 'open'`)}
             ORDER BY max(r.report_id) DESC`,

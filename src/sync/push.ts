@@ -116,12 +116,14 @@ async function assertDeckVisible(client: PoolClient, userId: number, deckId: unk
 }
 
 /**
- * A card can be reported if its deck is visible or came in an assessment (all_deck of the download), and its institution
- * is not suspended.
+ * A card can be reported if its deck is visible or came in an assessment (all_deck of the download), its institution is
+ * not suspended and it is still in the deck: nobody could attend the report of a deleted one.
  */
 async function assertCanReport(client: PoolClient, userId: number, cardId: unknown) {
-  const { rows } = await client.query<{ suspended: boolean }>(
-    `${SCOPE} SELECT i.status = 'suspended' AS suspended
+  // Waits for an edit that is deleting it, and makes the next one wait: it will close this report.
+  await client.query('SELECT 1 FROM deck WHERE deck_id = (SELECT deck_id FROM card WHERE card_id = $1) FOR KEY SHARE', [cardId]);
+  const { rows } = await client.query<{ suspended: boolean; gone: boolean }>(
+    `${SCOPE} SELECT i.status = 'suspended' AS suspended, d.is_deleted OR NOT c.is_active AS gone
        FROM card c JOIN deck d USING (deck_id) JOIN subject USING (subject_id) JOIN area USING (area_id)
        JOIN institution i USING (institution_id)
       WHERE c.card_id = $2
@@ -130,6 +132,7 @@ async function assertCanReport(client: PoolClient, userId: number, cardId: unkno
   );
   if (!rows[0]) reject(REASONS.deckNotVisible);
   if (rows[0].suspended) reject(REASONS.suspended);
+  if (rows[0].gone) reject(REASONS.cardGone);
 }
 
 /** A question may show a copy of a card its author corrected later: the report is about the card people go on using. */

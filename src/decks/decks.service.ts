@@ -393,6 +393,14 @@ export function createDecksService(pool: Pool) {
         const deck = await lockOwnDeck(client, actor, deckId);
         await assertNotAssigned(client, deckId, 'eliminarse');
         await client.query('UPDATE deck SET is_deleted = TRUE, updated_at = LOCALTIMESTAMP WHERE deck_id = $1', [deckId]);
+        // Also the cards hidden by the moderation, which loadDeck leaves out.
+        const { rows } = await client.query<{ card_id: number }>('SELECT card_id FROM card WHERE deck_id = $1', [deckId]);
+        await closeCardReports(client, rows.map((r) => r.card_id), {
+          status: 'fixed',
+          reviewerId: actor.userId,
+          by: 'author',
+          resolution: 'Su autor eliminó el mazo.',
+        });
         await audit(client, {
           userId: actor.userId,
           institutionId: actor.scope.institutionId,

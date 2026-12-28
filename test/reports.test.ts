@@ -1,9 +1,12 @@
 // Error reports and problem cards (screen 29, CU-16, CU-26, RF-15, RF-23, RF-43). People: test/fixtures/assessments.ts;
 // María wrote deck 1 (cards 1-3), assigned to Sección 1, and Carla deck 2 (card 4). Pedro (1) and Ana (6) administrate.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { localDay } from '../src/sync/local-day.js';
 import { type Row, setupAssessments } from './fixtures/assessments.js';
 import { phoneOf } from './fixtures/attempts.js';
 
+/** Only the day: the time would tell who reported. */
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const REPORTS = '/institutions/1/reports';
 let t: Awaited<ReturnType<typeof setupAssessments>>;
 let phone: ReturnType<typeof phoneOf>;
@@ -36,7 +39,7 @@ afterAll(() => t.close());
 describe('the list', () => {
   it('groups the open reports of each card for its author, without saying who reported', async () => {
     await report(t.luis, 3, 'missing_answer', { description: 'Falta «clave principal»' });
-    await report(t.luis, 3, 'confusing');
+    await report(t.luis, 3, 'confusing', { reported_at: '2026-12-01T03:59:59.123Z' }); // still November 30 in Venezuela
     const last = await report(t.carla, 3, 'confusing', { reported_at: '2099-01-01T00:00:00Z' });
     await report(t.carla, 1, 'inappropriate');
     await t.query(`UPDATE error_report SET reported_at = LOCALTIMESTAMP - INTERVAL '2 days' WHERE description IS NOT NULL`);
@@ -50,9 +53,9 @@ describe('the list', () => {
         ...{ updatedAt: expect.any(String), deck: { deckId: 1, name: 'Modelo Entidad-Relación' }, isOwn: true },
         ...{ reporterCount: 2, lastReportId: last.serverId, canDismiss: true },
         reports: [
-          { reason: 'confusing', description: null, reportedAt: expect.any(String), daysAgo: 0 }, // a clock that is ahead
-          { reason: 'confusing', description: null, reportedAt: '2026-12-01T10:00:00', daysAgo: expect.any(Number) },
-          { reason: 'missing_answer', description: 'Falta «clave principal»', reportedAt: expect.any(String), daysAgo: 2 },
+          { reason: 'confusing', description: null, reportedAt: localDay(new Date()), daysAgo: 0 }, // a clock that is ahead
+          { reason: 'confusing', description: null, reportedAt: '2026-11-30', daysAgo: expect.any(Number) },
+          { reason: 'missing_answer', description: 'Falta «clave principal»', reportedAt: expect.stringMatching(DAY), daysAgo: 2 },
         ],
       },
     ]);
@@ -129,6 +132,49 @@ describe('a new report', () => {
     await report(t.carla, 4, 'inappropriate'); // her own card: nobody else can see it
     await t.query(`UPDATE deck SET visibility = 'section' WHERE deck_id = 2`);
     expect(await notices()).toHaveLength(2);
+  });
+
+  it('tells an author who also administrates only once, with a link to where they can attend it', async () => {
+    const link = async (reason: string) => {
+      await t.query(`DELETE FROM notification WHERE type = 'report_update'`);
+      await report(t.luis, 4, reason);
+      return (await notices()).filter((n) => n.user_id === 4).map((n) => n.link);
+    };
+    await t.query(`INSERT INTO membership (user_id, institution_id, role) VALUES (4, 1, 'institution_admin')`);
+    expect(await link('inappropriate')).toEqual(['moderacion']); // the author cannot dismiss it from the list
+    expect(await link('confusing')).toEqual(['reportes?tarjeta=4']);
+    // Without another role the list of reports answers ROLE_REQUIRED.
+    await t.query(`UPDATE membership SET status = 'removed' WHERE user_id = 4 AND role = 'student'`);
+    expect(await link('wrong_answer')).toEqual([null]);
+    await t.query(`UPDATE membership SET status = 'active' WHERE user_id = 4 AND role = 'student'`);
+    await t.query(`DELETE FROM membership WHERE user_id = 4 AND role = 'institution_admin'`);
+  });
+
+  it('is rejected for good, without notices, when the card is no longer in the deck', async () => {
+    const before = await report(t.luis, 1, 'confusing');
+    await t.query(`DELETE FROM notification WHERE type = 'report_update'`);
+    await t.query('UPDATE card SET is_active = FALSE WHERE card_id = 1');
+    // The rest of the queue goes on, and what had already arrived is still settled.
+    const sent = await phone.push(t.luis, [change(1, 'wrong_answer'), change(1, 'confusing'), change(3, 'confusing')]);
+    await t.query('UPDATE card SET is_active = TRUE WHERE card_id = 1');
+    expect(sent).toMatchObject([
+      { status: 'rejected', reason: 'Esa tarjeta ya no está en el mazo.' },
+      { status: 'duplicate', serverId: before.serverId },
+      { status: 'applied' },
+    ]);
+    expect((await notices()).map((n) => n.link)).toEqual(['reportes?tarjeta=3']);
+    expect(await t.query('SELECT card_id FROM error_report ORDER BY report_id')).toEqual([{ card_id: 1 }, { card_id: 3 }]);
+  });
+
+  it('waits for the edit that is deleting the card', async () => {
+    const author = await t.ctx.pool.connect();
+    await author.query('BEGIN; SELECT 1 FROM deck WHERE deck_id = 1 FOR UPDATE; UPDATE card SET is_active = FALSE WHERE card_id = 1');
+    const sent = report(t.luis, 1, 'confusing');
+    await Promise.race([sent, new Promise((done) => setTimeout(done, 300))]);
+    await author.query('COMMIT');
+    author.release();
+    expect((await sent).status).toBe('rejected');
+    await t.query('UPDATE card SET is_active = TRUE WHERE card_id = 1');
   });
 
   it('fits in the notice with the longest texts', async () => {
@@ -242,6 +288,38 @@ describe('attending the reports', () => {
     await save(2, { visibility: 'private', cards: [{ ...card, front: 'Ahora es solo mía' }] }, t.carla);
     expect((await answers()).map((n) => n.body)).toContain('Tu reporte: Se corrigió la tarjeta.');
     await save(2, { visibility: 'section', cards: [card] }, t.carla);
+  });
+
+  it.each([
+    ['left the section', `UPDATE enrollment SET status = 'removed', ended_at = LOCALTIMESTAMP WHERE student_id = 3`, `UPDATE enrollment SET status = 'active', ended_at = NULL WHERE student_id = 3`],
+    ['lost the deck to the moderation', 'UPDATE deck SET is_hidden = TRUE WHERE deck_id = 2', 'UPDATE deck SET is_hidden = FALSE WHERE deck_id = 2'],
+  ])('does not quote the corrected card to who %s', async (_, lose, recover) => {
+    const card = await cardOf(2, 4);
+    await report(t.luis, 4, 'confusing');
+    await report(t.maria, 4, 'confusing');
+    await t.query(lose);
+    const tables = await t.pull(t.luis);
+    expect((await save(2, { cards: [{ ...card, front: 'Texto nuevo' }] }, t.carla)).status).toBe(200);
+    await t.query(recover);
+    expect(tables.card.map((c) => c.card_id)).not.toContain(4);
+    const seen = lose.includes('enrollment') ? 'Tu reporte de «Texto nuevo»: Se corrigió la tarjeta.' : 'Tu reporte: Se corrigió la tarjeta.';
+    expect((await answers()).map((n) => [n.user_id, n.body])).toEqual([[2, seen], [3, 'Tu reporte: Se corrigió la tarjeta.']]);
+    await save(2, { cards: [card] }, t.carla);
+  });
+
+  it('closes them when the whole deck is deleted, except the inappropriate content', async () => {
+    const body = { subjectId: 1, name: 'Para borrar', visibility: 'section', cards: ['A', 'B'].map((f) => ({ type: 'basic', front: f, back: f })) };
+    const { deckId, cards } = (await t.send('post', '/institutions/1/decks', t.carla, body)).body.deck;
+    const [a, b] = cards.map((c: Row) => c.cardId);
+    await report(t.luis, a, 'confusing');
+    await report(t.luis, b, 'wrong_answer');
+    await report(t.luis, b, 'inappropriate');
+    const remove = () => t.send('delete', `/institutions/1/decks/${deckId}`, t.carla);
+    expect([(await remove()).status, (await remove()).status]).toEqual([204, 404]);
+    expect([await statuses(a), await statuses(b)]).toEqual([['fixed'], ['fixed', 'open']]);
+    // One notice, not two that say the same: they can no longer see the cards.
+    expect(await answers()).toEqual([{ user_id: 3, body: 'Tu reporte: Su autor eliminó el mazo.', link: null }]);
+    expect((await report(t.luis, a, 'missing_answer')).status).toBe('rejected');
   });
 
   it('does not take completed options for a correction, and closes them when the card is deleted', async () => {
