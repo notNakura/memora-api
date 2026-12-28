@@ -1,0 +1,52 @@
+# The published API and its database. Start it with publicar.sh, which gives MEMORA_IMAGE and MEMORA_CONFIG.
+# Nothing here is reachable from the network: the API listens on this machine only and Tailscale Funnel adds https.
+name: memora-prod
+
+x-common: &common
+  restart: unless-stopped
+  security_opt: ['no-new-privileges:true']
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: '3' }
+
+services:
+  db:
+    <<: *common
+    image: postgres:17-alpine
+    env_file: ['${MEMORA_CONFIG:?}/db.env']
+    # Below the 5 minutes that the sync cursor of the notices allows a transaction to stay open.
+    command: ['postgres', '-c', 'transaction_timeout=4min', '-c', 'idle_in_transaction_session_timeout=1min']
+    volumes: ['db:/var/lib/postgresql/data']
+    mem_limit: 512m
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U memora -d memora']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    <<: *common
+    image: ${MEMORA_IMAGE:?}
+    env_file: ['${MEMORA_CONFIG:?}/api.env']
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      # Tailscale is the only proxy: without this every phone would share the same rate limit.
+      TRUST_PROXY: '1'
+    ports: ['127.0.0.1:${MEMORA_PORT:-3190}:3000']
+    depends_on:
+      db: { condition: service_healthy }
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    mem_limit: 384m
+    pids_limit: 200
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/health']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  db:
