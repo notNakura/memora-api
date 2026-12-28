@@ -1,6 +1,7 @@
 // Usuarios (screen 36, CU-02, CU-37, RF-02, RF-50, RF-64, RF-66, RF-67): members, join requests and roster emails.
 import type { Pool } from 'pg';
 import { audit } from '../audit/audit.js';
+import type { PasswordResetService } from '../auth/password-reset.js';
 import type { MembershipRole } from '../auth/user.repository.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
@@ -88,7 +89,7 @@ const toMember = (r: MemberRow): MemberEntry => ({
 
 const MAX_MEMBERS = 200;
 
-export function createMembersService(pool: Pool) {
+export function createMembersService(pool: Pool, resets: PasswordResetService) {
   async function lockMembership(client: import('pg').PoolClient, institutionId: number, membershipId: number) {
     const { rows } = await client.query<MemberRow>(
       `SELECT ${MEMBER_COLUMNS}
@@ -270,6 +271,28 @@ export function createMembersService(pool: Pool) {
         });
         return toMember({ ...current, status: 'active' });
       });
+    },
+
+    /**
+     * RF-50: sends a reset code to an active member's email. The code never leaves the mailer: neither
+     * the answer nor the audit row includes it.
+     */
+    async startPasswordReset({ userId, scope }: Actor, membershipId: number): Promise<void> {
+      const { email, code } = await withTransaction(pool, async (client) => {
+        const current = await lockMembership(client, scope.institutionId, membershipId);
+        if (current.status !== 'active') throw notActive();
+        const issued = await resets.issueForMember(client, current.user_id, userId);
+        await audit(client, {
+          userId,
+          institutionId: scope.institutionId,
+          action: 'password_reset_requested',
+          tableName: 'app_user',
+          recordId: current.user_id,
+          newValue: { membershipId, name: current.name },
+        });
+        return issued;
+      });
+      await resets.send(email, code);
     },
 
     /**

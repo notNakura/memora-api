@@ -70,9 +70,16 @@ export const profileSchema = z.object({
     .transform((v) => v ?? null),
 });
 
-export const verifyEmailSchema = z.object({
-  code: z.string({ error: 'Escribe el código de 6 dígitos.' }).trim().regex(/^\d{6}$/, 'Escribe el código de 6 dígitos.'),
-});
+const code = z
+  .string({ error: 'Escribe el código de 6 dígitos.' })
+  .trim()
+  .regex(/^\d{6}$/, 'Escribe el código de 6 dígitos.');
+
+export const verifyEmailSchema = z.object({ code });
+
+/** "¿Olvidaste tu contraseña?" (CU-01 1b): ask for the code, then choose a new password with it. */
+export const forgotPasswordSchema = z.object({ email });
+export const resetPasswordSchema = z.object({ email, code, password });
 
 export const loginSchema = z.object({
   email,

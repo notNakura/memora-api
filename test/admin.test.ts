@@ -5,9 +5,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminRouter } from '../src/admin/index.js';
 import { createAuthService } from '../src/auth/auth.service.js';
 import { createEmailCodes } from '../src/auth/email-codes.js';
+import { createPasswordResetService } from '../src/auth/password-reset.js';
 import { createTokenService } from '../src/auth/tokens.js';
 import { createUserRepository } from '../src/auth/user.repository.js';
 import { ApiError, errorHandler } from '../src/http/errors.js';
+import { createAuthLimiters } from '../src/http/rate-limit.js';
 import { createFakeMailer, createTestContext, signUpComplete } from './helpers.js';
 
 let ctx: Awaited<ReturnType<typeof createTestContext>>;
@@ -15,20 +17,24 @@ let app: express.Express;
 
 beforeAll(async () => {
   ctx = await createTestContext();
+  const users = createUserRepository(ctx.pool);
+  const codes = createEmailCodes(ctx.config.jwtSecret);
+  const { mailer } = createFakeMailer();
   const auth = createAuthService({
     pool: ctx.pool,
-    users: createUserRepository(ctx.pool),
-    codes: createEmailCodes(ctx.config.jwtSecret),
+    users,
+    codes,
     tokens: createTokenService(ctx.config.jwtSecret, {
       access: ctx.config.accessTokenTtl,
       refresh: ctx.config.refreshTokenTtl,
     }),
-    mailer: createFakeMailer().mailer,
+    mailer,
   });
+  const resets = createPasswordResetService({ pool: ctx.pool, users, codes, mailer });
   // The same middleware order as createApp: JSON (100 kb) first, then the router.
   app = express();
   app.use(express.json({ limit: '100kb' }));
-  app.use(adminRouter({ auth, pool: ctx.pool }));
+  app.use(adminRouter({ auth, resets, limits: createAuthLimiters('off'), pool: ctx.pool }));
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', 'No encontramos lo que buscas.')));
   app.use(errorHandler);
 });

@@ -129,6 +129,11 @@ export function createUserRepository(pool: Pool) {
       return rows[0]?.user_id ?? null;
     },
 
+    /** Replaces the password; tokens issued for the previous one stop working (credential version). */
+    async setPassword(client: PoolClient, id: number, passwordHash: string): Promise<void> {
+      await client.query('UPDATE app_user SET password_hash = $2 WHERE user_id = $1', [id, passwordHash]);
+    },
+
     async markEmailVerified(client: PoolClient, id: number): Promise<void> {
       await client.query('UPDATE app_user SET email_verified_at = LOCALTIMESTAMP WHERE user_id = $1', [id]);
     },
