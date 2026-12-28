@@ -5,7 +5,7 @@ import { withTransaction } from '../db.js';
 import { publicName } from '../decks/visibility.js';
 import { localMoment } from '../sync/local-day.js';
 
-const fit = (text: string, max: number) => {
+export const fit = (text: string, max: number) => {
   const characters = [...text]; // as PostgreSQL counts them, without cutting an emoji in half
   return characters.length <= max ? text : `${characters.slice(0, max - 1).join('')}…`;
 };
