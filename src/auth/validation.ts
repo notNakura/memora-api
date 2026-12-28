@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ApiError } from '../http/errors.js';
+import { localDay } from '../sync/local-day.js';
 
 const MIN_BIRTH_DATE = '1920-01-01'; // app_user CHECK constraint
 
@@ -51,7 +52,7 @@ const birthDate = z
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'La fecha debe tener el formato AAAA-MM-DD.')
   .refine(isCalendarDate, 'La fecha no es válida.')
   .refine((v) => v >= MIN_BIRTH_DATE, 'La fecha de nacimiento no puede ser anterior a 1920.')
-  .refine((v) => v <= new Date().toISOString().slice(0, 10), 'La fecha de nacimiento no puede estar en el futuro.')
+  .refine((v) => v <= localDay(new Date()), 'La fecha de nacimiento no puede estar en el futuro.')
   .nullish()
   .transform((v) => v ?? null);
 

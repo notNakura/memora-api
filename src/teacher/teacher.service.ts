@@ -12,7 +12,7 @@ import { VISIBLE_DECKS } from '../decks/visibility.js';
 import { ApiError } from '../http/errors.js';
 import { CODE_ALPHABET, sectionFull } from '../institutions/join-codes.js';
 import { membershipStatus, upsertMembership } from '../institutions/memberships.js';
-import { today } from '../sync/local-day.js';
+import { isCodeExpired, LOCAL_TODAY, localDateOf, today } from '../sync/local-day.js';
 import { STREAK_FIELDS } from '../sync/streak.js';
 import { type Streak, streakOn } from '../sync/streak-rules.js';
 import { parseRoster, type RosterRow } from './roster-csv.js';
@@ -75,7 +75,7 @@ const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompar
 const HEADER_SQL = `
   SELECT s.section_id, subj.code AS subject_code, subj.name AS subject_name, s.name AS section_name, t.name AS term_name,
          s.join_code, s.join_mode, s.capacity, to_char(s.code_expires_at, 'YYYY-MM-DD') AS code_expires_on,
-         (s.code_expires_at IS NOT NULL AND s.code_expires_at <= LOCALTIMESTAMP) AS code_expired,
+         ${isCodeExpired('s.code_expires_at')} AS code_expired,
          (SELECT COUNT(*)::int FROM enrollment e WHERE e.section_id = s.section_id AND e.status = 'active') AS active_count,
          (SELECT COUNT(*)::int FROM enrollment e WHERE e.section_id = s.section_id AND e.status = 'pending') AS pending_count,
          (SELECT COUNT(*)::int FROM enrollment e WHERE e.section_id = s.section_id AND e.status = 'invited') AS invited_count,
@@ -406,7 +406,7 @@ export function createTeacherService(pool: Pool) {
       }>(
         `SELECT e.student_id, concat_ws(' ', u.first_names, u.last_names) AS name,
                 to_char(lr.last, 'YYYY-MM-DD"T"HH24:MI:SS') AS last_review_at,
-                (CURRENT_DATE - lr.last::date) AS days_since_review,
+                (${LOCAL_TODAY} - ${localDateOf('lr.last')}) AS days_since_review,
                 EXISTS (
                   SELECT 1 FROM attempt a JOIN assessment x ON x.assessment_id = a.assessment_id
                    WHERE x.section_id = e.section_id AND a.student_id = e.student_id AND a.mastery_pct IS NOT NULL
@@ -624,14 +624,14 @@ export function createTeacherService(pool: Pool) {
         ),
         pool.query<{ last_review_at: string | null; days_since_review: number | null }>(
           `SELECT to_char(MAX(occurred_at), 'YYYY-MM-DD"T"HH24:MI:SS') AS last_review_at,
-                  CURRENT_DATE - MAX(occurred_at)::date AS days_since_review
+                  ${LOCAL_TODAY} - ${localDateOf('MAX(occurred_at)')} AS days_since_review
              FROM review_log WHERE student_id = $1`,
           [studentId],
         ),
         pool.query<{ day: string; reviews: number }>(
           `SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
-                  (SELECT COUNT(*)::int FROM review_log r WHERE r.student_id = $1 AND r.occurred_at::date = d.day) AS reviews
-             FROM generate_series(CURRENT_DATE - ($2::int - 1), CURRENT_DATE, INTERVAL '1 day') AS d(day)
+                  (SELECT COUNT(*)::int FROM review_log r WHERE r.student_id = $1 AND ${localDateOf('r.occurred_at')} = d.day) AS reviews
+             FROM generate_series(${LOCAL_TODAY} - ($2::int - 1), ${LOCAL_TODAY}, INTERVAL '1 day') AS d(day)
             ORDER BY d.day`,
           [studentId, ACTIVITY_DAYS],
         ),
@@ -654,7 +654,7 @@ export function createTeacherService(pool: Pool) {
         ),
         pool.query<Streak>(`SELECT ${STREAK_FIELDS} FROM streak WHERE student_id = $1`, [studentId]),
         pool.query<{ days: number; day: number; is_completed: boolean }>(
-          `SELECT p.days, LEAST(p.days, GREATEST(1, CURRENT_DATE - p.created_at::date + 1))::int AS day, p.is_completed
+          `SELECT p.days, LEAST(p.days, GREATEST(1, ${LOCAL_TODAY} - ${localDateOf('p.created_at')} + 1))::int AS day, p.is_completed
              FROM reinforcement_plan p JOIN attempt a ON a.attempt_id = p.attempt_id
              JOIN assessment x ON x.assessment_id = a.assessment_id
             WHERE x.section_id = $1 AND a.student_id = $2
