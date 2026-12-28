@@ -1,15 +1,19 @@
-// Deck editor routes (screen 19, CU-05, CU-06). The active institution travels in the path.
+// Deck editor routes (screens 17-19, CU-05, CU-06, CU-22). The active institution travels in the path.
 import { type Request, Router } from 'express';
 import type { Pool } from 'pg';
+import { z } from 'zod';
 import { requireAuth } from '../auth/auth.routes.js';
 import type { AuthService } from '../auth/auth.service.js';
+import { parseBody } from '../auth/validation.js';
 import { createScoping } from '../scoping/index.js';
 import { createDecksService } from './decks.service.js';
-import { createDeckSchema, parseDeck } from './validation.js';
+import { createDeckSchema, parseDeck, updateDeckSchema } from './validation.js';
 
 export const DECKS_PATH = '/institutions/:institutionId/decks';
 
+const deckParams = z.object({ deckId: z.coerce.number().int().positive().max(2_147_483_647) });
 const actorOf = (req: Request) => ({ userId: req.userId!, scope: req.scope! });
+const deckIdOf = (req: Request) => parseBody(deckParams, req.params).deckId;
 
 /** Mount with app.use(decksRouter({ auth, pool })). */
 export function decksRouter({ auth, pool }: { auth: AuthService; pool: Pool }): Router {
@@ -25,6 +29,15 @@ export function decksRouter({ auth, pool }: { auth: AuthService; pool: Pool }): 
 
   router.post(DECKS_PATH, async (req, res) => {
     res.status(201).json({ deck: await decks.create(actorOf(req), parseDeck(createDeckSchema, req.body)) });
+  });
+
+  router.patch(`${DECKS_PATH}/:deckId`, async (req, res) => {
+    res.json({ deck: await decks.update(actorOf(req), deckIdOf(req), parseDeck(updateDeckSchema, req.body)) });
+  });
+
+  router.delete(`${DECKS_PATH}/:deckId`, async (req, res) => {
+    await decks.remove(actorOf(req), deckIdOf(req));
+    res.status(204).end();
   });
 
   return router;

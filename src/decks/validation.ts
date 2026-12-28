@@ -1,4 +1,4 @@
-// Input of the deck editor (screen 19, RF-05, RF-07). Errors inside `cards` name the card in Spanish.
+// Input of the deck editor (screen 19, RF-05, RF-07, RF-31). Errors inside `cards` name the card in Spanish.
 import { z } from 'zod';
 import { ApiError } from '../http/errors.js';
 
@@ -65,8 +65,31 @@ export const createDeckSchema = z.object({
   cards: z.array(cardFields.superRefine(checkCard), { error: noCards }).min(1, noCards).max(MAX_CARDS, tooMany),
 });
 
+/** Only what is sent changes. A card with cardId replaces that card, without it is added. */
+export const updateDeckSchema = z
+  .object({
+    name: name.optional(),
+    description,
+    visibility: visibility.optional(),
+    cards: z
+      .array(cardFields.extend({ cardId: id('no es válida.').optional() }).superRefine(checkCard), {
+        error: 'Las tarjetas no son válidas.',
+      })
+      .max(MAX_CARDS, tooMany)
+      .default([]),
+    deletedCardIds: z
+      .array(id('Elige tarjetas válidas para eliminar.'), { error: 'Elige tarjetas válidas para eliminar.' })
+      .max(MAX_CARDS, tooMany)
+      .default([]),
+  })
+  .refine(
+    (v) => v.cards.length || v.deletedCardIds.length || [v.name, v.description, v.visibility].some((x) => x !== undefined),
+    'No hay cambios que guardar.',
+  );
+
 export type NewDeck = z.output<typeof createDeckSchema>;
-export type CardInput = NewDeck['cards'][number];
+export type DeckPatch = z.output<typeof updateDeckSchema>;
+export type CardInput = DeckPatch['cards'][number];
 
 /** Key and message of an error in the card at `index` of the request, e.g. "cards.2.back": "Tarjeta 3: …". */
 export const cardError = (index: number, field: string, message: string): [string, string] => [
