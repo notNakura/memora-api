@@ -19,6 +19,7 @@ import { sectionsRouter } from './sections/sections.routes.js';
 import { createSectionsService } from './sections/sections.service.js';
 import { academicRouter } from './academic/index.js';
 import { adminRouter } from './admin/index.js';
+import { assessmentsRouter } from './assessments/index.js';
 import { DECKS_PATH, decksRouter } from './decks/index.js';
 import { teacherRouter } from './teacher/index.js';
 import { scopedRouter } from './scoping/index.js';
@@ -72,6 +73,7 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   app.use(adminRouter({ auth, resets, limits: authLimits, pool }));
   app.use(teacherRouter({ auth, pool }));
   app.use(decksRouter({ auth, pool }));
+  app.use(assessmentsRouter({ auth, pool }));
 
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', 'No encontramos lo que buscas.')));
   app.use(errorHandler);
