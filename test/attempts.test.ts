@@ -151,6 +151,17 @@ describe('when an attempt is valid', () => {
     expect(await phone.present(t.luis, single)).toBe('applied');
     expect(await phone.present(t.luis, single, { number: 2 })).toBe(NO_RETAKE);
   });
+
+  it('takes its number only as 1 or 2, not as a text that the database would read as 2', async () => {
+    const exam = await phone.publish(deck.deckId, { allowsRetake: false, createsPlan: false });
+    expect(await phone.present(t.luis, exam)).toBe('applied');
+    for (const number of ['0_2', '2', '0x2', ' 2', 2.4, [2], true]) {
+      const [start] = attemptChanges(exam);
+      start!.payload.attempt_number = number;
+      expect(await phone.push(t.luis, [start!])).toMatchObject([{ status: 'rejected', reason: INVALID }]);
+    }
+    expect(await phone.pulled(t.luis, exam.assessmentId)).toHaveLength(1);
+  });
 });
 
 describe('a diagnostic', () => {
