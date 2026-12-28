@@ -50,11 +50,11 @@ function parse(args: string[]) {
   }
 }
 
-async function execute(args: string[], pool: Pool, { print, ask }: Terminal): Promise<void> {
+async function execute(args: string[], pool: Pool, { print, ask }: Terminal, supportEmail: string | null): Promise<void> {
   const { values, positionals } = parse(args);
   const [command, ...rest] = positionals;
   if (values.ayuda || !command) return print(USAGE);
-  const service = createPlatformService(pool);
+  const service = createPlatformService(pool, supportEmail);
 
   if (command === 'instituciones') {
     const { institutions, hasMore } = await service.listInstitutions(rest.join(' '));
@@ -97,9 +97,14 @@ async function execute(args: string[], pool: Pool, { print, ask }: Terminal): Pr
 }
 
 /** Runs one order and returns the exit code. */
-export async function runPlatformCommand(args: string[], pool: Pool, terminal: Terminal): Promise<number> {
+export async function runPlatformCommand(
+  args: string[],
+  pool: Pool,
+  terminal: Terminal,
+  supportEmail: string | null = null,
+): Promise<number> {
   try {
-    await execute(args, pool, terminal);
+    await execute(args, pool, terminal, supportEmail);
     return 0;
   } catch (err) {
     if (!(err instanceof PlatformError)) throw err;

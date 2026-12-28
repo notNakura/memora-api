@@ -27,7 +27,7 @@ beforeAll(async () => {
   });
   app = express();
   app.use(express.json({ limit: '100kb' }));
-  app.use(teacherRouter({ auth, pool: ctx.pool }));
+  app.use(teacherRouter({ auth, pool: ctx.pool, publicUrl: ctx.config.publicUrl }));
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', 'No encontramos lo que buscas.')));
   app.use(errorHandler);
 });
@@ -362,7 +362,7 @@ describe('GET /sections/:sectionId (screen 25)', () => {
       sectionName: 'Sección 1',
       termName: '2026-II',
       joinCode: join_code,
-      inviteLink: `memora.app/u/${join_code}`,
+      inviteLink: `https://servidor.ejemplo:10000/u/${join_code}`,
       joinMode: 'roster',
       capacity: 40,
       codeExpiresOn: null,
@@ -460,7 +460,7 @@ describe('POST /sections/:sectionId/join-code (RF-45)', () => {
     const code = res.body.section.joinCode as string;
     expect(code).toMatch(/^[2-9A-HJ-NP-Z]{6}$/);
     expect(code).not.toBe(old);
-    expect(res.body.section.inviteLink).toBe(`memora.app/u/${code}`);
+    expect(res.body.section.inviteLink).toBe(`https://servidor.ejemplo:10000/u/${code}`);
     const [{ join_code }] = await q<{ join_code: string }>(`SELECT join_code FROM section WHERE section_id = $1`, [w.sectionId]);
     expect(join_code).toBe(code);
     expect(await q(`SELECT 1 FROM section WHERE join_code = $1`, [old])).toHaveLength(0);
