@@ -8,8 +8,8 @@ const GAP = '____';
 
 const id = (message: string) => z.int(message).positive(message).max(2_147_483_647, message);
 /** PostgreSQL cannot store the null character. */
-const storable = (v: string) => !v.includes('\0');
-const NOT_STORABLE = 'Hay un carácter que no se puede guardar: escribe el texto de nuevo.';
+export const storable = (v: string) => !v.includes('\0');
+export const NOT_STORABLE = 'Hay un carácter que no se puede guardar: escribe el texto de nuevo.';
 const text = (missing: string, max: number, tooLong: string, notStorable = `h${NOT_STORABLE.slice(1)}`) =>
   z.string({ error: missing }).trim().min(1, missing).max(max, tooLong).refine(storable, notStorable);
 

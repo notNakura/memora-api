@@ -37,6 +37,8 @@ con zod y pruebas con Vitest y Supertest.
   segundo intento, si la evaluación lo permite.
 - Reportes de error abiertos y tarjetas problemáticas (8 fallos o más) para el autor del mazo y, solo como consulta, para el
   profesor que lo tiene asignado (`GET /institutions/:id/reports`). Nunca dice quién reportó ni quién falla la tarjeta.
+  El autor los cierra al corregir la tarjeta en su mazo o al descartarlos; los de contenido inapropiado los cierra el
+  administrador en moderación. Quien reportó recibe un aviso con la respuesta.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
   Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
