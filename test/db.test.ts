@@ -33,6 +33,36 @@ describe('connections cut by PostgreSQL', () => {
     return rowCount;
   }
 
+  /** Two transactions that change the same two people in opposite order, both holding the first one at the same time. */
+  it('runs again the transaction PostgreSQL stops to break a deadlock', async () => {
+    const [a, b] = [(await signUpComplete(ctx)).id, (await signUpComplete(ctx)).id];
+    let runs = 0;
+    let holding = 0;
+    let bothHold = () => {};
+    const ready = new Promise<void>((resolve) => (bothHold = resolve));
+    const rename = (ids: number[], letter: string) =>
+      withTransaction(ctx.pool, async (client) => {
+        runs += 1;
+        for (const [i, id] of ids.entries()) {
+          await client.query('UPDATE app_user SET first_names = first_names || $2 WHERE user_id = $1', [id, letter]);
+          if (i === 0 && (holding += 1) === 2) bothHold();
+          if (i === 0) await ready;
+        }
+      });
+    await Promise.all([rename([a, b], 'X'), rename([b, a], 'Y')]);
+    expect(runs).toBe(3);
+    const { rows } = await ctx.pool.query('SELECT right(first_names, 2) AS last FROM app_user WHERE user_id = ANY($1)', [[a, b]]);
+    expect(new Set(rows.map((r) => [...r.last].sort().join('')))).toEqual(new Set(['XY'])); // each one once
+  });
+
+  it('does not run again after any other error, and gives up on a deadlock that goes on', async () => {
+    for (const [code, expected] of [['23505', 1], ['40P01', 3]] as const) {
+      const work = vi.fn(async () => Promise.reject(Object.assign(new Error('stopped'), { code })));
+      await expect(withTransaction(ctx.pool, work)).rejects.toThrow('stopped');
+      expect(work).toHaveBeenCalledTimes(expected);
+    }
+  });
+
   const me = () => request(ctx.app).get('/me').set('Authorization', `Bearer ${accessToken}`);
 
   it('answers again after losing its idle connections and logs only the error code', async () => {
