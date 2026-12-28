@@ -48,7 +48,7 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
   if (isRetake(payload) && !row.retake) reject(REASONS.noRetake);
 }
 
-export const isRetake = (payload: Payload) => Number(payload.attempt_number ?? 1) === 2;
+export const isRetake = (payload: Payload) => payload.attempt_number === 2;
 
 /** Ends the attempt, or only records the extra time while it goes on. Once finished nothing changes it. */
 export async function updateAttempt(client: PoolClient, payload: Payload, userId: number): Promise<Status> {
@@ -73,6 +73,8 @@ export async function updateAttempt(client: PoolClient, payload: Payload, userId
 export async function addAttempt(client: PoolClient, payload: Payload, userId: number): Promise<Status> {
   const own = await client.query('SELECT 1 FROM attempt WHERE attempt_id = $1 AND student_id = $2', [payload.attempt_id, userId]);
   if (own.rowCount) return payload.finished_at ? updateAttempt(client, payload, userId) : 'duplicate';
+  // Only the numbers themselves: PostgreSQL also reads a text like '0_2' as 2, and that would skip the rules of the second.
+  if (![1, 2].includes((payload.attempt_number ?? 1) as number)) reject(REASONS.invalid);
   assertDate(payload.started_at);
   await assertAllowed(client, payload, userId);
   await client.query(
