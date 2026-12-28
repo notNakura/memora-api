@@ -1,6 +1,6 @@
-// Decks beyond the editor (RF-07, RF-25, RF-55): creation without duplicates, and what /sync accepts and delivers.
-// Sample data: María (2) teaches Sección 1 of SI3 (subject 1, units 1-3); Luis (3) and Carla (4) are enrolled in it.
-// Deck 1 is María's and is assigned to it; deck 2 is Carla's, endorsed by María.
+// Decks beyond the editor (RF-07, RF-25, RF-29, RF-55, CU-21): catalog, detail, copy, creation without duplicates, and
+// what /sync accepts and delivers. Sample data: María (2) teaches Sección 1 of SI3 (subject 1, units 1-3); Luis (3)
+// and Carla (4) are enrolled in it. Deck 1 is María's and is assigned to it; deck 2 is Carla's, endorsed by María.
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,7 +14,8 @@ let luis: string;
 let carla: string;
 /** Student of institution 1 in Sección 2 of the same subject. */
 let otherSection: string;
-/** Deck of institution 2 that its whole institution sees. */
+/** Student of institution 2 only, with a deck there that its whole institution sees. */
+let outsider: string;
 let outsiderDeck: number;
 
 const DECKS = '/institutions/1/decks';
@@ -33,6 +34,12 @@ const push = async (token: string, table: string, payload: object, op = 'insert'
   expect(res.status).toBe(200);
   return res.body.results[0] as Row;
 };
+const catalog = async (token: string, query = '') => {
+  const res = await get(`${DECKS}?limit=50&${query}`, token);
+  expect(res.status).toBe(200);
+  return res.body.decks as Row[];
+};
+const idsOf = (decks: Row[]) => decks.map((d) => d.deckId);
 const count = async (sql: string, params: unknown[] = []) => (await ctx.pool.query(sql, params)).rowCount;
 const showName = (userId: number, show: boolean) =>
   ctx.pool.query('UPDATE app_user SET show_name_publicly = $2 WHERE user_id = $1', [userId, show]);
@@ -60,6 +67,7 @@ beforeAll(async () => {
   const second = await signUpComplete(ctx);
   const other = await signUpComplete(ctx);
   otherSection = second.accessToken;
+  outsider = other.accessToken;
   const { rows } = await ctx.pool.query(
     `WITH m AS (INSERT INTO membership (user_id, institution_id, role) VALUES (${second.id}, 1, 'student'), (${other.id}, 2, 'student')),
           s AS (INSERT INTO section (subject_id, term_id, teacher_id, name, join_code) VALUES (1, 1, NULL, 'Sección 2', 'SK3B27')
@@ -73,6 +81,152 @@ beforeAll(async () => {
   outsiderDeck = rows[0].deck_id;
 });
 afterAll(() => ctx.close());
+
+describe('GET /institutions/:institutionId/decks', () => {
+  it('lists what the caller can see with author, subject, card count and endorsement', async () => {
+    const found = await catalog(luis);
+    expect(idsOf(found)).toEqual([2, 1]);
+    const cards = await count('SELECT 1 FROM card WHERE deck_id = 2 AND is_active');
+    expect(found[0]).toEqual({
+      ...{ deckId: 2, name: 'Normalización – resumen', description: 'Mazo hecho por una estudiante', visibility: 'section' },
+      ...{ subject: { subjectId: 1, name: 'Sistemas de Información III' }, authorName: 'Carla Rojas', isOwn: false },
+      ...{ cardCount: cards, isEndorsed: true },
+    });
+    expect(found[1]).toMatchObject({ authorName: 'María Hernández', isEndorsed: false });
+    expect((await catalog(carla)).map((d) => d.isOwn)).toEqual([true, false]);
+  });
+
+  it('shows each deck, its detail and its copy only to the people its visibility reaches', async () => {
+    const reach: Record<string, boolean[]> = {};
+    for (const visibility of ['private', 'section', 'institution']) {
+      const { deckId } = await create(carla, { visibility });
+      reach[visibility] = [];
+      for (const token of [carla, luis, maria, otherSection]) {
+        const seen = idsOf(await catalog(token)).includes(deckId);
+        reach[visibility].push(seen);
+        expect((await get(`${DECKS}/${deckId}`, token)).status).toBe(seen ? 200 : 404);
+        expect((await send('post', `${DECKS}/${deckId}/copy`, token)).status).toBe(seen ? 201 : 404);
+      }
+    }
+    // Author, same section, its teacher, another section of the subject.
+    expect(reach).toEqual({
+      private: [true, false, false, false],
+      section: [true, true, true, false],
+      institution: [true, true, true, true],
+    });
+  });
+
+  it('keeps institutions apart', async () => {
+    // Luis also belongs to institution 2: its decks appear only when it is the active one.
+    expect(idsOf(await catalog(luis))).not.toContain(outsiderDeck);
+    const there = await get('/institutions/2/decks', luis);
+    expect(idsOf(there.body.decks)).toEqual([outsiderDeck]);
+    for (const [path, token] of [[`${DECKS}/${outsiderDeck}`, luis], ['/institutions/2/decks/1', luis]] as const) {
+      expect((await get(path, token)).body.error.code).toBe('DECK_NOT_FOUND');
+      expect((await send('post', `${path}/copy`, token)).body.error.code).toBe('DECK_NOT_FOUND');
+    }
+    for (const path of [DECKS, `${DECKS}/1`]) expect((await get(path, outsider)).body.error.code).toBe('NOT_A_MEMBER');
+    expect((await send('post', `${DECKS}/1/copy`, outsider)).body.error.code).toBe('NOT_A_MEMBER');
+    expect((await get(DECKS, await tokenOf(1))).body.error.code).toBe('ROLE_REQUIRED'); // only administrator
+    expect((await request(ctx.app).get(DECKS)).status).toBe(401);
+  });
+
+  it('searches by deck, subject and author without accents, never by a hidden author', async () => {
+    expect(idsOf(await catalog(luis, 'q=NORMALIZACION'))).toContain(2);
+    expect(await catalog(luis, `q=${encodeURIComponent('%')}`)).toEqual([]);
+    expect(await catalog(luis, 'q=informacion iii')).toEqual(await catalog(luis));
+    expect(idsOf(await catalog(luis, 'q=carla rojas'))).toContain(2);
+    await showName(4, false);
+    expect(await catalog(luis, 'q=carla rojas')).toEqual([]);
+    expect((await catalog(luis)).find((d) => d.deckId === 2)!.authorName).toBeNull();
+    await showName(4, true);
+  });
+
+  it('pages newest first without repeating or skipping decks when others are created meanwhile', async () => {
+    for (let i = 0; i < 5; i += 1) await create(maria, { name: `Página ${i}`, visibility: 'institution' });
+    const all = idsOf(await catalog(luis));
+    const seen: number[] = [];
+    let before: number | null = null;
+    do {
+      const page: request.Response = await get(`${DECKS}?limit=2${before ? `&before=${before}` : ''}`, luis);
+      seen.push(...idsOf(page.body.decks));
+      before = page.body.nextBefore;
+      await create(maria, { name: 'Recién creado', visibility: 'institution' });
+    } while (before);
+    expect(seen).toEqual(all);
+    for (const query of ['limit=0', 'limit=51', 'before=x', 'q=%00', 'q=a&q=b']) {
+      expect((await get(`${DECKS}?${query}`, luis)).status).toBe(400);
+    }
+  });
+});
+
+describe('GET /institutions/:institutionId/decks/:deckId', () => {
+  it('returns the units with their active cards, a preview and who endorsed it', async () => {
+    const cards = [{ ...card, unitId: null }, card, card, { ...card, unitId: 1 }];
+    const { deckId, cards: created } = await create(carla, { visibility: 'section', cards });
+    await send('patch', `${DECKS}/${deckId}`, carla, { deletedCardIds: [created[1].cardId] });
+    const res = await get(`${DECKS}/${deckId}`, luis);
+    expect(res.body.deck).toMatchObject({ deckId, cardCount: 3, isEndorsed: false, endorsedBy: null, sourceDeckId: null });
+    expect(res.body.deck.units.map((u: Row) => [u.unitId, u.number, u.cardCount])).toEqual([[1, 1, 1], [2, 2, 1], [null, null, 1]]);
+    expect(res.body.deck.preview.map((c: Row) => c.cardId)).toEqual([0, 2, 3].map((i) => created[i].cardId));
+    expect(res.body.deck.preview[0]).toEqual({ cardId: created[0].cardId, type: 'basic', front: card.front, back: card.back });
+
+    expect((await get(`${DECKS}/2`, luis)).body.deck.endorsedBy).toBe('María Hernández');
+    await showName(2, false);
+    expect((await get(`${DECKS}/2`, luis)).body.deck).toMatchObject({ isEndorsed: true, endorsedBy: null });
+    await showName(2, true);
+  });
+});
+
+describe('POST /institutions/:institutionId/decks/:deckId/copy', () => {
+  const snapshot = async (deckId: number) => [
+    (await ctx.pool.query('SELECT * FROM deck WHERE deck_id = $1', [deckId])).rows,
+    (await ctx.pool.query('SELECT * FROM card WHERE deck_id = $1 ORDER BY card_id', [deckId])).rows,
+    (await ctx.pool.query('SELECT o.* FROM card_option o JOIN card c USING (card_id) WHERE deck_id = $1 ORDER BY option_id', [deckId])).rows,
+  ];
+
+  it('creates a private deck of the caller with the active cards and leaves the original as it was', async () => {
+    const images = `UPDATE card SET type = 'image_occlusion', image_url = 'https://ejemplo.test/a.png' WHERE card_id = $1`;
+    const source = await create(carla, { visibility: 'section', cards: [card, card, { ...card, front: 'Otra', unitId: null }] });
+    await ctx.pool.query(images, [source.cards[2].cardId]);
+    await send('patch', `${DECKS}/${source.deckId}`, carla, { deletedCardIds: [source.cards[1].cardId] });
+    const before = await snapshot(source.deckId);
+
+    const res = await send('post', `${DECKS}/${source.deckId}/copy`, luis);
+    expect(res.status).toBe(201);
+    const copy = res.body.deck;
+    expect(copy).toMatchObject({ sourceDeckId: source.deckId, name: 'Relacional', visibility: 'private', subjectId: 1 });
+    expect(copy.deckId).not.toBe(source.deckId);
+    expect(copy.cards).toMatchObject([
+      { ...card, version: 1 },
+      { ...card, front: 'Otra', unitId: null, type: 'image_occlusion' },
+    ]);
+    expect(await count(`SELECT 1 FROM card WHERE deck_id = $1 AND image_url IS NOT NULL`, [copy.deckId])).toBe(1);
+    const states = 'SELECT 1 FROM card_state WHERE student_id = 3 AND status = $2 AND card_id = ANY($1)';
+    expect(await count(states, [copy.cards.map((c: Row) => c.cardId), 'new'])).toBe(2);
+    expect(await snapshot(source.deckId)).toEqual(before);
+
+    // The caller edits the copy; the original does not change and its author does not see the copy.
+    const cards = [{ ...card, cardId: copy.cards[0].cardId, front: 'Editada' }];
+    expect((await send('patch', `${DECKS}/${copy.deckId}`, luis, { cards })).status).toBe(200);
+    expect(await snapshot(source.deckId)).toEqual(before);
+    expect(idsOf(await catalog(carla))).not.toContain(copy.deckId);
+  });
+
+  it('does not copy hidden, deleted or suspended decks', async () => {
+    const { deckId } = await create(carla, { visibility: 'institution' });
+    const copy = async (token: string) => (await send('post', `${DECKS}/${deckId}/copy`, token)).body.error?.code;
+    await ctx.pool.query('UPDATE deck SET is_hidden = TRUE WHERE deck_id = $1', [deckId]);
+    expect([await copy(luis), await copy(carla)]).toEqual(['DECK_NOT_FOUND', 'DECK_HIDDEN']);
+    await ctx.pool.query('UPDATE deck SET is_hidden = FALSE, is_deleted = TRUE WHERE deck_id = $1', [deckId]);
+    expect([await copy(luis), await copy(carla)]).toEqual(['DECK_NOT_FOUND', 'DECK_NOT_FOUND']);
+    await ctx.pool.query('UPDATE deck SET is_deleted = FALSE WHERE deck_id = $1', [deckId]);
+    await ctx.pool.query(`UPDATE institution SET status = 'suspended' WHERE institution_id = 1`);
+    expect(await copy(luis)).toBe('INSTITUTION_SUSPENDED');
+    expect(idsOf(await catalog(luis))).toContain(deckId);
+    await ctx.pool.query(`UPDATE institution SET status = 'active' WHERE institution_id = 1`);
+  });
+});
 
 describe('retries with the same clientId', () => {
   it('returns the deck already created, also when the retries arrive together', async () => {
@@ -96,13 +250,18 @@ describe('retries with the same clientId', () => {
     expect((await send('post', DECKS, luis, { ...deck, clientId: 'x' })).body.error.fields).toHaveProperty('clientId');
   });
 
-  it('refuses an identifier spent on a deck of another institution or a deleted one', async () => {
+  it('works for copies, and refuses an identifier spent on another deck or on a deleted one', async () => {
     const clientId = randomUUID();
-    const { deckId } = await create(luis, { clientId });
-    const code = async (path: string) => (await send('post', path, luis, { ...deck, clientId })).body.error?.code;
-    expect(await code('/institutions/2/decks')).toBe('CLIENT_ID_USED');
-    await send('delete', `${DECKS}/${deckId}`, luis);
-    expect(await code(DECKS)).toBe('CLIENT_ID_USED');
+    const first = await send('post', `${DECKS}/2/copy`, luis, { clientId });
+    const again = await send('post', `${DECKS}/2/copy`, luis, { clientId });
+    expect([first.status, again.status]).toEqual([201, 200]);
+    expect(again.body).toEqual(first.body);
+    const code = async (path: string, body: object) => (await send('post', path, luis, body)).body.error?.code;
+    expect(await code(`${DECKS}/1/copy`, { clientId })).toBe('CLIENT_ID_USED');
+    expect(await code(DECKS, { ...deck, clientId })).toBe('CLIENT_ID_USED');
+    expect(await code('/institutions/2/decks', { ...deck, clientId })).toBe('CLIENT_ID_USED');
+    await send('delete', `${DECKS}/${first.body.deck.deckId}`, luis);
+    expect(await code(`${DECKS}/2/copy`, { clientId })).toBe('CLIENT_ID_USED');
     expect(await count('SELECT 1 FROM deck WHERE client_id = $1', [clientId])).toBe(1);
   });
 });
