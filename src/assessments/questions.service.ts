@@ -1,4 +1,4 @@
-// Review of the questions (screen 31, CU-12 step 8, RF-40), also once published while nobody has started it. The card is
+// Review of the questions (screen 31, CU-12 step 8, RF-40), also once published until it opens. The card is
 // never touched: the wording belongs to the question.
 import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
@@ -15,7 +15,7 @@ import {
   lockAssessment,
   lockAssignedDeck,
 } from './access.js';
-import { assertNotClosed, deckNotAssigned, hasAttempts, insertQuestions, invalid } from './assessments.service.js';
+import { assertNotClosed, assertNotOpened, deckNotAssigned, hasAttempts, insertQuestions, invalid } from './assessments.service.js';
 import { MAX_QUESTIONS } from './validation.js';
 
 export type AvailableCard = { cardId: number; unitId: number | null; front: string; back: string };
@@ -63,6 +63,7 @@ export function createQuestionsService(pool: Pool) {
       const assessment = await lockAssessment(client, actor, assessmentId);
       assertNotClosed(assessment);
       if (assessment.hasAttempts) throw hasAttempts();
+      assertNotOpened(assessment);
       const values = await change(client, assessment);
       if (assessment.status === 'published') {
         await audit(client, {

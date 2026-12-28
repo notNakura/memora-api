@@ -244,6 +244,9 @@ describe('POST /sync/push', () => {
   });
 
   it('accepts an offline attempt started before closes_at and marks synced_at', async () => {
+    await ctx.pool.query(`UPDATE assessment SET opens_at = '2026-11-01T00:00:00'`);
+    await ctx.pool.query(`INSERT INTO reinforcement_plan (attempt_id, is_completed) SELECT attempt_id, TRUE FROM attempt
+                          ON CONFLICT (attempt_id) DO UPDATE SET is_completed = TRUE`);
     const res = await push(ctx, luis, [attempt('0a1b2c3d-0000-4000-8000-000000000001', 3, '2026-11-20T09:00:00')]);
     expect(res.body.results).toEqual([{ id: 20, status: 'applied' }]);
     const { rows } = await ctx.pool.query(`SELECT synced_at FROM attempt WHERE attempt_id = $1`, [
