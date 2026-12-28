@@ -58,7 +58,10 @@ export type Assessment = AssessmentSummary & { questions: Question[] };
 /** The database stores UTC without a zone. */
 export const UTC_NOW = `(now() AT TIME ZONE 'UTC')`;
 
-/** $1 = teacher, $2 = active institution. Assessments of all the sections of the teacher, the archived ones included. */
+/**
+ * $1 = teacher, $2 = active institution. Assessments of all the sections of the teacher, the archived ones included.
+ * Its counts are those of the grades (STUDENTS in grades.service.ts): who presented it and left the section still counts.
+ */
 export const SUMMARY = `
   SELECT a.assessment_id AS "assessmentId", a.section_id AS "sectionId", s.name AS "sectionName", s.is_archived AS "isSectionArchived",
          su.name AS "subjectName",
@@ -71,10 +74,11 @@ export const SUMMARY = `
          a.updates_cards AS "updatesCards", a.creates_plan AS "createsPlan", a.allows_retake AS "allowsRetake",
          a.show_grade AS "showGrade",
          (SELECT count(*)::int FROM question q WHERE q.assessment_id = a.assessment_id) AS "questionCount",
-         (SELECT count(*)::int FROM enrollment e WHERE e.section_id = a.section_id AND e.status = 'active') AS "studentCount",
-         (SELECT count(*)::int FROM enrollment e WHERE e.section_id = a.section_id AND e.status = 'active' AND EXISTS (
-            SELECT 1 FROM attempt x WHERE x.assessment_id = a.assessment_id AND x.student_id = e.student_id
-                                      AND x.finished_at IS NOT NULL)) AS "submittedCount",
+         (SELECT count(*)::int FROM (
+            SELECT e.student_id FROM enrollment e WHERE e.section_id = a.section_id AND e.status = 'active'
+            UNION SELECT x.student_id FROM attempt x WHERE x.assessment_id = a.assessment_id AND x.mastery_pct IS NOT NULL) u) AS "studentCount",
+         (SELECT count(DISTINCT x.student_id)::int FROM attempt x
+           WHERE x.assessment_id = a.assessment_id AND x.mastery_pct IS NOT NULL) AS "submittedCount",
          EXISTS (SELECT 1 FROM attempt x WHERE x.assessment_id = a.assessment_id) AS "hasAttempts"
     FROM assessment a
     JOIN section s ON s.section_id = a.section_id AND s.teacher_id = $1
