@@ -66,8 +66,6 @@ export type Session = TokenPair & { user: PublicUser };
 
 const invalidCredentials = () =>
   new ApiError(401, 'INVALID_CREDENTIALS', 'El correo o la contraseña no son correctos.');
-const accountDisabled = () =>
-  new ApiError(403, 'ACCOUNT_DISABLED', 'Tu cuenta está desactivada. Escribe a soporte@memora.app.');
 const sessionExpired = () => new ApiError(401, 'SESSION_EXPIRED', 'Tu sesión terminó. Inicia sesión de nuevo.');
 const emailTaken = () =>
   new ApiError(409, 'EMAIL_TAKEN', 'Ya existe una cuenta con este correo. Inicia sesión o recupera tu contraseña.', {
@@ -103,9 +101,17 @@ type Deps = {
   codes: EmailCodes;
   tokens: TokenService;
   mailer: Mailer;
+  supportEmail?: string | null;
 };
 
-export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) {
+export function createAuthService({ pool, users, codes, tokens, mailer, supportEmail }: Deps) {
+  const accountDisabled = () =>
+    new ApiError(
+      403,
+      'ACCOUNT_DISABLED',
+      `Tu cuenta está desactivada. ${supportEmail ? `Escribe a ${supportEmail}.` : 'Comunícate con el equipo de Memora.'}`,
+    );
+
   /**
    * Preloaded roster data and memberships are only delivered after the email is verified (RF-68).
    * profileComplete stays false while roster memberships wait for step 3, so preloaded people

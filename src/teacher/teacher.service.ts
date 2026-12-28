@@ -28,8 +28,6 @@ export const INACTIVE_DAYS = 3;
 const ACTIVITY_DAYS = 7;
 const HARDEST_CARDS = 5;
 
-export const INVITE_LINK_HOST = 'memora.app/u/';
-
 export type SectionHeader = {
   sectionId: number;
   subjectCode: string;
@@ -37,6 +35,7 @@ export type SectionHeader = {
   sectionName: string;
   termName: string;
   joinCode: string;
+  /** <public address of the server>/u/<CODE> (src/invitation). */
   inviteLink: string;
   joinMode: JoinMode;
   capacity: number | null;
@@ -101,14 +100,14 @@ type HeaderRow = {
   subject_id: number;
 };
 
-const toHeader = (r: HeaderRow): SectionHeader => ({
+const headerOf = (r: HeaderRow, publicUrl: string): SectionHeader => ({
   sectionId: r.section_id,
   subjectCode: r.subject_code,
   subjectName: r.subject_name,
   sectionName: r.section_name,
   termName: r.term_name,
   joinCode: r.join_code,
-  inviteLink: `${INVITE_LINK_HOST}${r.join_code}`,
+  inviteLink: `${publicUrl}/u/${r.join_code}`,
   joinMode: r.join_mode,
   capacity: r.capacity,
   codeExpiresOn: r.code_expires_on,
@@ -234,7 +233,9 @@ export async function assertActiveStudent(db: Db, sectionId: number, studentId: 
   if (!rowCount) throw studentNotFound();
 }
 
-export function createTeacherService(pool: Pool) {
+export function createTeacherService(pool: Pool, publicUrl: string) {
+  const toHeader = (r: HeaderRow) => headerOf(r, publicUrl);
+
   /** Removed or rejected in any role of the institution: removed wins over rejected; null when neither. */
   async function adminDecision(db: Db, institutionId: number, userId: number) {
     const { rows } = await db.query<{ status: 'removed' | 'rejected' }>(

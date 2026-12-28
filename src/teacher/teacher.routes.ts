@@ -98,14 +98,17 @@ const csvBody = z.object({
 
 const actorOf = (req: Request) => ({ userId: req.userId!, institutionId: req.scope!.institutionId });
 
-/** Mount with app.use(teacherRouter({ auth, pool })). */
+/** Mount with app.use(teacherRouter({ auth, pool, publicUrl })). */
 export function teacherRouter({
   auth,
   pool,
-  service = createTeacherService(pool),
+  publicUrl,
+  service = createTeacherService(pool, publicUrl),
 }: {
   auth: AuthService;
   pool: Pool;
+  /** See Config. */
+  publicUrl: string;
   service?: TeacherService;
 }): Router {
   const router = Router();

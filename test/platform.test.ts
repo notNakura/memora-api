@@ -1,11 +1,11 @@
 // Internal tool of the Memora team (CU-36, RF-62). Sample data: 1 UNERG (Pedro administrates it, 5 active members),
-// 2 a course (María administrates it, 2 members), soporte@memora.app is the platform administrator.
+// 2 a course (María administrates it, 2 members), equipo@example.com is the platform administrator.
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runPlatformCommand } from '../src/platform/cli.js';
 import { createTestContext, signUpComplete } from './helpers.js';
 
-const TEAM = 'soporte@memora.app';
+const TEAM = 'equipo@example.com';
 let ctx: Awaited<ReturnType<typeof createTestContext>>;
 let startId = 0;
 
@@ -19,17 +19,15 @@ beforeEach(async () => {
 });
 
 /** `answer`: what is typed when it asks; undefined when there is nobody to ask. */
-async function run(args: string[], answer?: string) {
+async function run(args: string[], answer?: string, supportEmail?: string) {
   const lines: string[] = [];
   const questions: string[] = [];
   const ask = async (question: string) => {
     questions.push(question);
     return answer!;
   };
-  const code = await runPlatformCommand(args, ctx.pool, {
-    print: (line) => lines.push(line),
-    ask: answer === undefined ? null : ask,
-  });
+  const terminal = { print: (line: string) => lines.push(line), ask: answer === undefined ? null : ask };
+  const code = await runPlatformCommand(args, ctx.pool, terminal, supportEmail);
   return { code, output: lines.join('\n'), questions };
 }
 const order = (...args: string[]) => run([...args, '--motivo', 'Denuncia de abuso', '--por', TEAM, '--confirmar']);
@@ -73,6 +71,16 @@ describe('instituciones', () => {
 });
 
 describe('suspender y reactivar', () => {
+  it('names the support address, and the longest one fits next to a long name', async () => {
+    const support = `${'s'.repeat(48)}@example.com`;
+    const { rows } = await ctx.pool.query('SELECT name FROM institution WHERE institution_id = 1');
+    await ctx.pool.query(`UPDATE institution SET name = repeat('Instituto ', 11) WHERE institution_id = 1`);
+    expect((await run(['suspender', '1', '--motivo', 'x', '--por', TEAM, '--confirmar'], undefined, support)).code).toBe(0);
+    const [{ body }] = await notices();
+    expect(body).toMatch(new RegExp(`^«Instituto .*…» quedó en solo lectura .* Escribe a ${support} para revisar el caso\\.$`));
+    await ctx.pool.query('UPDATE institution SET name = $1 WHERE institution_id = 1', [rows[0].name]);
+  });
+
   it('leaves it read-only, tells its administrators and records who and why, only once', async () => {
     const admin = await signUpComplete(ctx);
     const { rows } = await ctx.pool.query(
@@ -89,7 +97,8 @@ describe('suspender y reactivar', () => {
     const sent = await notices();
     expect(sent.map((n) => n.email)).toEqual(['pedro.gomez@gmail.com', admin.email]);
     expect(sent[0]).toMatchObject({ title: 'Institución suspendida', link: 'instituciones' });
-    expect(sent[0].body).toMatch(/^«Universidad .*» quedó en solo lectura .*soporte@memora\.app para revisar el caso\.$/);
+    expect(sent[0].body).toMatch(/^«Universidad .*» quedó en solo lectura .*Comunícate con el equipo para revisar el caso\.$/);
+    expect(sent[0].body).not.toContain('@');
     expect(sent[0].body).not.toContain('Denuncia');
     const entry = {
       by: TEAM, institution_id: null, action: 'institution_suspended', table_name: 'institution', record_id: '1',
