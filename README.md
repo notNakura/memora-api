@@ -19,6 +19,7 @@ con zod y pruebas con Vitest y Supertest.
 - Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
+- Aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
 
 Cada consulta se limita a la institución activa y al rol de quien la hace.

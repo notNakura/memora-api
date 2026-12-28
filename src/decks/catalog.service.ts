@@ -38,14 +38,14 @@ const PREVIEW_CARDS = 3;
 const plain = (sql: string) => `translate(lower(${sql}), 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunaeiouun')`;
 
 /** Columns of DeckSummary over the aliases of DECK_FROM. */
-const SUMMARY = `d.deck_id AS "deckId", d.name, d.description, d.visibility,
+export const SUMMARY = `d.deck_id AS "deckId", d.name, d.description, d.visibility,
   jsonb_build_object('subjectId', su.subject_id, 'name', su.name) AS subject,
   ${publicName('u')} AS "authorName", d.author_id = $1 AS "isOwn",
   (SELECT count(*)::int FROM card c WHERE c.deck_id = d.deck_id AND c.is_active) AS "cardCount",
   EXISTS (SELECT 1 FROM deck_endorsement e WHERE e.deck_id = d.deck_id AND e.status = 'approved') AS "isEndorsed"`;
 
 /** $1 = caller, $2 = active institution. */
-const DECK_FROM = `FROM deck d
+export const DECK_FROM = `FROM deck d
   JOIN subject su ON su.subject_id = d.subject_id
   JOIN area a ON a.area_id = su.area_id AND a.institution_id = $2
   JOIN app_user u ON u.user_id = d.author_id`;
