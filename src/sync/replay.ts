@@ -38,12 +38,18 @@ const isExam = ({ source }: Pick<LoggedReview, 'source'>) => source === 'assessm
 /**
  * One review with the rule of its source (docs/05_logica_fsrs.md); the one of the challenge belongs here too. Reading
  * an exam question takes longer than recalling a card, so its time neither turns a Good into a Hard nor moves the
- * average: it only counts as the first average of the card.
+ * average: it only counts as the first average of the card. A new card the student knew in the diagnostic skips learning:
+ * it goes to review with the first stability of a Good (CU-09).
  */
 export function applyLogged(memory: CardMemory, review: Pick<LoggedReview, 'source' | 'rating' | 'responseTimeMs' | 'at'>, retentionAt: RetentionAt) {
   const { rating, at } = review;
   const responseTimeMs = isExam(review) ? (memory.avgResponseMs ?? review.responseTimeMs) : review.responseTimeMs;
-  return applyReview(memory, { rating, responseTimeMs, at, retention: retentionAt(at) });
+  const retention = retentionAt(at);
+  const result = applyReview(memory, { rating, responseTimeMs, at, retention });
+  if (review.source !== 'diagnostic' || rating === 1 || result.memory.status !== 'learning') return result;
+  const intervalDays = intervalFor(result.memory.stability!, retention);
+  const dueAt = new Date(at.getTime() + intervalDays * DAY_MS);
+  return { ...result, intervalDays, memory: { ...result.memory, status: 'review' as const, dueAt } };
 }
 
 const play = (from: CardMemory, reviews: LoggedReview[], retentionAt: RetentionAt) =>

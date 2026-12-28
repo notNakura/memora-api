@@ -1,4 +1,5 @@
 import { createApp } from './app.js';
+import { createMissingDiagnostics } from './assessments/diagnostic.js';
 import { deleteStaleUnverifiedAccounts } from './auth/cleanup.js';
 import { addMissingBadges } from './badges/badges.js';
 import { loadConfig } from './config.js';
@@ -32,10 +33,16 @@ const deleteImages = () =>
   deleteUnusedImages(pool)
     .then((count) => count > 0 && console.log(`Deleted ${count} unused images.`))
     .catch((err) => console.error('Unused image cleanup failed:', err));
+// At start and once a day: the diagnostic of the decks saved before it existed.
+const createDiagnostics = () =>
+  createMissingDiagnostics(pool)
+    .then((count) => count > 0 && console.log(`Created ${count} missing diagnostics.`))
+    .catch((err) => console.error('Diagnostics failed:', err));
 const daily = () => {
   void cleanUp();
   void deleteImages();
   void requestMissing();
+  void createDiagnostics();
 };
 daily();
 setInterval(daily, 24 * 60 * 60 * 1000).unref();

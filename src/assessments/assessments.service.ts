@@ -110,7 +110,7 @@ export function spreadByUnit<T extends { unitId: number | null }>(cards: T[], co
 }
 
 /** Cards of the deck that can be a question, by unit. */
-async function answerableCards(client: PoolClient, deckId: number) {
+export async function answerableCards(client: PoolClient, deckId: number) {
   const { rows } = await client.query<{ cardId: number; unitId: number | null }>(
     `SELECT c.card_id AS "cardId", c.unit_id AS "unitId" FROM card c LEFT JOIN unit u ON u.unit_id = c.unit_id
       WHERE c.deck_id = $1 AND ${isAnswerable('c')} ORDER BY u.number NULLS LAST, c.card_id`,

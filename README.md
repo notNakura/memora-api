@@ -45,6 +45,11 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
   rechazar lo que envíe después ese teléfono; `/sync/pull` lo informa en `voided_attempt`. El estudiante recibe un aviso.
 - Plan de refuerzo de 3 días con las tarjetas falladas cuando no se alcanza el mínimo; al completarlo se habilita el
   segundo intento, si la evaluación lo permite.
+- Evaluación diagnóstica de cada mazo, para no repasar desde cero lo que ya se sabe: de 5 a 10 tarjetas con opciones, repartidas entre
+  sus unidades. La crea el servidor al guardar o copiar el mazo (y al arrancar, para los anteriores), sin que el autor haga nada, y
+  llega en `/sync/pull` a quien puede ver el mazo y nunca lo ha estudiado. Se presenta una sola vez por mazo. Cada acierto deja la
+  tarjeta nueva En repaso, con la estabilidad de un primer Bien; las demás quedan como estaban. No tiene nota, plan ni avisos.
+  Al corregir, eliminar u ocultar una tarjeta de la muestra se crea otra, y quien ya había empezado termina la suya.
 - Reportes de error abiertos y tarjetas problemáticas (8 fallos o más) para el autor del mazo y, solo como consulta, para el
   profesor que lo tiene asignado (`GET /institutions/:id/reports`). Nunca dice quién reportó ni quién falla la tarjeta.
   El autor los cierra al corregir la tarjeta en su mazo o al descartarlos; los de contenido inapropiado los cierra el

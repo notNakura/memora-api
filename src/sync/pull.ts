@@ -18,6 +18,18 @@ import { rollback } from '../db.js';
 import { isAskedCopy, reviewedCard } from '../decks/asked-cards.js';
 import { publicName, VISIBLE_DECKS } from '../decks/visibility.js';
 
+/**
+ * SQL condition over the diagnostic `a`: the one the caller started, whatever happened to it later, or the current one of
+ * a deck they never studied. Closed ones are old samples (src/assessments/diagnostic.ts).
+ */
+const DIAGNOSTIC_FOR_CALLER = `(CASE WHEN EXISTS (
+         SELECT 1 FROM attempt t JOIN assessment o ON o.assessment_id = t.assessment_id
+          WHERE t.student_id = $1 AND o.type = 'diagnostic' AND o.deck_id = a.deck_id)
+       THEN EXISTS (SELECT 1 FROM attempt t WHERE t.student_id = $1 AND t.assessment_id = a.assessment_id)
+       ELSE a.status = 'published' AND NOT EXISTS (
+         SELECT 1 FROM card_state x JOIN card c ON c.card_id = x.card_id
+          WHERE x.student_id = $1 AND c.deck_id = a.deck_id AND x.status <> 'new') END)`;
+
 /** What the phone keeps, on top of what the caller can see. */
 export const SCOPE = `${VISIBLE_DECKS},
 -- What the caller studies: their own decks and those subscribed or assigned, only while they can see them (RF-07).
@@ -33,7 +45,7 @@ my_assessment AS (
   WHERE (a.section_id IN (SELECT section_id FROM my_section)
          AND (a.status <> 'draft' OR EXISTS (
            SELECT 1 FROM section s WHERE s.section_id = a.section_id AND s.teacher_id = $1)))
-     OR (a.type = 'diagnostic' AND a.status <> 'draft' AND a.deck_id IN (SELECT deck_id FROM my_deck))
+     OR (a.type = 'diagnostic' AND a.deck_id IN (SELECT deck_id FROM my_deck) AND ${DIAGNOSTIC_FOR_CALLER})
 ),
 all_deck AS (SELECT deck_id FROM my_deck UNION SELECT deck_id FROM my_assessment),
 -- The copy a question keeps of an edited card is only for who has that question: to anyone else, its author included,

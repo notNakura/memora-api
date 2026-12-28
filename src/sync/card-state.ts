@@ -112,7 +112,10 @@ const UNANSWERED_MS = 30_000;
 
 type Result = Pick<LoggedReview, 'source' | 'rating' | 'responseTimeMs'> & { attemptId: string; cardId: number; atMs: number };
 
-/** One review per question of the graded attempts whose assessment updates the cards, dated when the attempt ended. */
+/**
+ * One review per question of the graded attempts whose assessment updates the cards, dated when the attempt ended. In a
+ * diagnostic only the right ones: not knowing a card yet is not forgetting it, so it stays as it was (CU-09).
+ */
 async function loadResults(client: PoolClient, attemptIds: string[]) {
   if (!attemptIds.length) return [];
   const { rows } = await client.query<Result>(
@@ -124,7 +127,7 @@ async function loadResults(client: PoolClient, attemptIds: string[]) {
        JOIN assessment a ON a.assessment_id = t.assessment_id AND a.updates_cards
        JOIN question q ON q.assessment_id = a.assessment_id
        LEFT JOIN answer r ON r.attempt_id = t.attempt_id AND r.question_id = q.question_id
-      WHERE t.attempt_id = ANY($1) ORDER BY t.finished_at, q.position`,
+      WHERE t.attempt_id = ANY($1) AND (a.type <> 'diagnostic' OR r.is_correct) ORDER BY t.finished_at, q.position`,
     [attemptIds],
   );
   return rows;
