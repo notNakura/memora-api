@@ -199,7 +199,7 @@ describe('the cleanup', () => {
   });
 
   it('shows the image of a reported card to the administrator of its institution until it is settled', async () => {
-    const { cardId, imageId } = await deckWithImage(t.carla);
+    const { deckId, cardId, imageId } = await deckWithImage(t.carla);
     const admin = await t.tokenOf(1);
     const list = async () => (await t.send('get', '/admin/institutions/1/moderation', admin)).body.cards.find((c: Row) => c.cardId === cardId);
     const moderate = async (action: string) =>
@@ -224,6 +224,12 @@ describe('the cleanup', () => {
     expect([await list(), await statusOf(imageId, admin)]).toMatchObject([{ isHidden: true, imageId }, 200]);
     await moderate('restore');
     expect([await list(), await statusOf(imageId, admin)]).toEqual([undefined, 404]);
+
+    // Its author deletes it: once the image is gone it cannot be restored, so it leaves the list.
+    await t.send('patch', `/institutions/1/decks/${deckId}`, t.carla, { deletedCardIds: [cardId] });
+    expect(await list()).toMatchObject({ isHidden: true, imageId });
+    await cleanLater();
+    expect(await list()).toBeUndefined();
   });
 
   it('neither deletes an image that is being used nor lets a card use a deleted one', async () => {
