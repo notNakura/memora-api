@@ -24,18 +24,26 @@ export function createPool(connectionString: string) {
 /** Undoes the transaction; on a lost connection there is nothing to undo and the first error must survive. */
 export const rollback = (client: pg.PoolClient) => client.query('ROLLBACK').catch(() => undefined);
 
-/** Runs `work` inside BEGIN/COMMIT on one connection; rolls back on any error. */
+const DEADLOCK = '40P01';
+const MAX_TRIES = 3;
+
+/**
+ * Runs `work` inside BEGIN/COMMIT on one connection; rolls back on any error. When PostgreSQL stops it to break a
+ * deadlock it runs again from the start, so `work` must not change anything outside the transaction.
+ */
 export async function withTransaction<T>(pool: pg.Pool, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const result = await work(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (err) {
-    await rollback(client);
-    throw err;
-  } finally {
-    client.release();
+  for (let tries = 1; ; tries += 1) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await work(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await rollback(client);
+      if ((err as { code?: string }).code !== DEADLOCK || tries === MAX_TRIES) throw err;
+    } finally {
+      client.release();
+    }
   }
 }
