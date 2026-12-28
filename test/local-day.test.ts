@@ -3,6 +3,7 @@
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createTokenService } from '../src/auth/tokens.js';
+import { createPool } from '../src/db.js';
 import { createTestContext, signUpComplete } from './helpers.js';
 
 type Row = Record<string, any>;
@@ -66,6 +67,34 @@ describe('expiry of a join code: its last moment is a time in Venezuela', () => 
   });
 });
 
+it('the connection uses UTC even when the database is set to another time zone', async () => {
+  await q(`ALTER DATABASE ${new URL(ctx.config.databaseUrl).pathname.slice(1)} SET timezone TO 'America/Caracas'`);
+  const pool = createPool(ctx.config.databaseUrl);
+  try {
+    expect((await pool.query('SHOW timezone')).rows).toEqual([{ TimeZone: 'UTC' }]);
+  } finally {
+    await pool.end();
+  }
+});
+
+it('the section code lasts until the last minute of the day', async () => {
+  const chosen = await send(2, 'patch', '/institutions/1/teacher/sections/1/join-settings', { codeExpiresOn: '2099-09-30' });
+  expect(chosen.body.section.codeExpiresOn).toBe('2099-09-30');
+  const [row] = await q(`SELECT to_char(code_expires_at, 'YYYY-MM-DD HH24:MI:SS') AS expires FROM section WHERE section_id = 1`);
+  expect(row.expires).toBe('2099-09-30 23:59:59');
+});
+
+it('the audit log is filtered by the day in Venezuela', async () => {
+  // 11 p.m. on 10 March there.
+  await q(
+    `INSERT INTO audit_log (user_id, institution_id, action, table_name, record_id, occurred_at)
+     VALUES (1, 1, 'night_test', 'section', '1', '2026-03-11 03:00')`,
+  );
+  const found = async (day: string) =>
+    (await send(1, 'get', `/admin/institutions/1/audit?action=night_test&from=${day}&to=${day}`)).body.entries.length;
+  expect([await found('2026-03-10'), await found('2026-03-11')]).toEqual([1, 0]);
+});
+
 it('the teacher sees a review at 11 p.m. on the day the student did it', async () => {
   await q('DELETE FROM review_log WHERE student_id = 3');
   // 11 p.m. two days ago in Venezuela is 3 a.m. of the next day in UTC.
@@ -73,9 +102,11 @@ it('the teacher sees a review at 11 p.m. on the day the student did it', async (
     `INSERT INTO review_log (student_id, card_id, occurred_at, source, rating, applied_rating, response_time_ms, new_stability, new_difficulty)
      VALUES (3, 1, (LOCALTIMESTAMP - INTERVAL '4 hours')::date - 1 + TIME '03:00', 'review', 3, 3, 3000, 5, 5)`,
   );
+  await q(`UPDATE reinforcement_plan SET created_at = (LOCALTIMESTAMP - INTERVAL '4 hours')::date - 1 + TIME '03:00'`);
   const section = await send(2, 'get', '/institutions/1/teacher/sections/1');
   expect(section.body.students.find((s: Row) => s.studentId === 3).daysSinceReview).toBe(2);
   const { body } = await send(2, 'get', '/institutions/1/teacher/sections/1/students/3');
   expect(body.daysSinceReview).toBe(2);
+  expect(body.plan).toMatchObject({ day: 3, days: 3 });
   expect(body.activity.map((d: Row) => d.reviews)).toEqual([0, 0, 0, 0, 1, 0, 0]);
 });

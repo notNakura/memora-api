@@ -6,6 +6,7 @@ import { withTransaction } from '../db.js';
 import { isAskedCopy } from '../decks/asked-cards.js';
 import { ApiError } from '../http/errors.js';
 import type { InstitutionScope } from '../scoping/index.js';
+import { localDateOf } from '../sync/local-day.js';
 import { PERSON_NAME } from './shared.js';
 
 export type ReportedDeck = {
@@ -253,8 +254,8 @@ export function createModerationService(pool: Pool) {
           WHERE l.institution_id = $1
             AND ($2::text IS NULL OR l.action = $2)
             AND ($3::int IS NULL OR l.user_id = $3)
-            AND ($4::date IS NULL OR l.occurred_at >= $4::date)
-            AND ($5::date IS NULL OR l.occurred_at < $5::date + 1)
+            AND ($4::date IS NULL OR ${localDateOf('l.occurred_at')} >= $4::date)
+            AND ($5::date IS NULL OR ${localDateOf('l.occurred_at')} <= $5::date)
             AND ($6::bigint IS NULL OR l.audit_id < $6::bigint)
           ORDER BY l.audit_id DESC
           LIMIT $7`,

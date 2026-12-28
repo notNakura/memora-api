@@ -7,9 +7,12 @@ import pg from 'pg';
 const logLostConnection = (err: Error & { code?: string }) =>
   console.error(`PostgreSQL connection lost (${err.code ?? 'closed by the server'}); the pool will open a new one.`);
 
-/** Pool whose connections all use the "memora" schema of database/memora_postgresql.sql. */
+/**
+ * Pool whose connections all use the "memora" schema of database/memora_postgresql.sql, and UTC whatever the
+ * database is set to: its timestamps have no zone and are in UTC.
+ */
 export function createPool(connectionString: string) {
-  const pool = new pg.Pool({ connectionString, options: '-c search_path=memora' });
+  const pool = new pg.Pool({ connectionString, options: '-c search_path=memora -c timezone=UTC' });
   // Without a listener Node ends the process. The pool reports its idle connections; one in use between
   // two queries of a transaction has no listener of its own, so it gets one until it is released.
   pool.on('error', logLostConnection);
