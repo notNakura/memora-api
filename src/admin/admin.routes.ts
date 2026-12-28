@@ -12,6 +12,7 @@ import { parseBody } from '../auth/validation.js';
 import { csvText, readCsvBody as readCsv } from '../http/csv-body.js';
 import type { AuthLimiters } from '../http/rate-limit.js';
 import { createScoping } from '../scoping/index.js';
+import { localDay } from '../sync/local-day.js';
 import { createAreasService } from './areas.service.js';
 import { createMembersService } from './members.service.js';
 import { createModerationService } from './moderation.service.js';
@@ -38,11 +39,6 @@ const isCalendarDate = (v: string) => {
   const parsed = new Date(`${v}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === v;
 };
-const today = () => {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
-};
 
 const joinSchema = z
   .object({
@@ -51,7 +47,7 @@ const joinSchema = z
       .string({ error: 'La fecha debe tener el formato AAAA-MM-DD.' })
       .regex(/^\d{4}-\d{2}-\d{2}$/, 'La fecha debe tener el formato AAAA-MM-DD.')
       .refine(isCalendarDate, 'La fecha no es válida.')
-      .refine((v) => v >= today(), 'La fecha de vencimiento debe ser hoy o una fecha futura.')
+      .refine((v) => v >= localDay(new Date()), 'La fecha de vencimiento debe ser hoy o una fecha futura.')
       .nullable()
       .optional(),
   })

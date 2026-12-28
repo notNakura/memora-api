@@ -5,6 +5,7 @@ import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import { generateInstitutionCode } from '../institutions/join-codes.js';
 import type { InstitutionScope } from '../scoping/index.js';
+import { isCodeExpired } from '../sync/local-day.js';
 import { areaNotFound, guardLastAdmin, memberNotFound, notifyMember, PERSON_NAME } from './shared.js';
 
 export type JoinMode = 'open' | 'approval' | 'roster';
@@ -51,7 +52,7 @@ async function joinSettings(db: Pool | PoolClient, institutionId: number): Promi
   }>(
     `SELECT i.join_code, i.join_mode,
             to_char(i.code_expires_at - interval '1 day', 'YYYY-MM-DD') AS expires_on,
-            (i.code_expires_at IS NOT NULL AND i.code_expires_at <= LOCALTIMESTAMP) AS code_expired,
+            ${isCodeExpired('i.code_expires_at')} AS code_expired,
             (SELECT count(*)::int FROM membership m WHERE m.institution_id = i.institution_id AND m.status = 'pending') AS pending
        FROM institution i WHERE i.institution_id = $1`,
     [institutionId],

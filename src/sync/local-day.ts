@@ -11,4 +11,11 @@ export const today = () => dayNumber(localDay(new Date()));
 
 /** SQL: day number of a DATE, and of the local day of a TIMESTAMP in UTC. */
 export const dayNumberOf = (date: string) => `(${date} - DATE '1970-01-01')`;
-export const localDayNumberOf = (moment: string) => dayNumberOf(`(${moment} - INTERVAL '${OFFSET_HOURS} hours')::date`);
+export const localDayNumberOf = (moment: string) => dayNumberOf(localDateOf(moment));
+
+/** SQL: DATE of a TIMESTAMP in UTC, the time it is now there and the DATE it is today. */
+export const localDateOf = (moment: string) => `(${moment} - INTERVAL '${OFFSET_HOURS} hours')::date`;
+export const LOCAL_NOW = `(LOCALTIMESTAMP - INTERVAL '${OFFSET_HOURS} hours')`;
+export const LOCAL_TODAY = `${LOCAL_NOW}::date`;
+/** SQL: the join code expired. Its last moment is stored in local time, as the teacher or the administrator chose it. */
+export const isCodeExpired = (expiresAt: string) => `(${expiresAt} IS NOT NULL AND ${expiresAt} <= ${LOCAL_NOW})`;

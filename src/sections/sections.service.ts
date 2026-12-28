@@ -11,6 +11,7 @@ import {
   sectionFull,
 } from '../institutions/join-codes.js';
 import { type JoinOutcome, upsertMembership } from '../institutions/memberships.js';
+import { isCodeExpired } from '../sync/local-day.js';
 
 type SectionRow = {
   section_id: number;
@@ -49,7 +50,7 @@ export type SectionPreview = {
 /** Archived sections are not found (they answer 404 like an unknown code). */
 const SELECT_SECTION = `
   SELECT s.section_id, s.join_code, s.join_mode, s.capacity,
-         (s.code_expires_at IS NOT NULL AND s.code_expires_at <= LOCALTIMESTAMP) AS code_expired,
+         ${isCodeExpired('s.code_expires_at')} AS code_expired,
          i.institution_id, i.name AS institution_name, i.status AS institution_status,
          a.name AS area_name, subj.name AS subject_name, s.name AS section_name, t.name AS term_name,
          s.teacher_id, NULLIF(concat_ws(' ', tu.first_names, tu.last_names), '') AS teacher_name,
