@@ -90,6 +90,13 @@ export async function findAssessment(db: Db, actor: Actor, assessmentId: number)
   return rows[0];
 }
 
+/** Locks the assessment and then reads it: an attempt that arrives meanwhile waits for the change, or is already seen. */
+export async function lockAssessment(client: PoolClient, actor: Actor, assessmentId: number) {
+  await findAssessment(client, actor, assessmentId);
+  await client.query('SELECT 1 FROM assessment WHERE assessment_id = $1 FOR UPDATE', [assessmentId]);
+  return findAssessment(client, actor, assessmentId);
+}
+
 export async function loadAssessment(db: Db, actor: Actor, assessmentId: number): Promise<Assessment> {
   const assessment = await findAssessment(db, actor, assessmentId);
   const { rows: questions } = await db.query<Question>(
@@ -106,16 +113,18 @@ export async function loadAssessment(db: Db, actor: Actor, assessmentId: number)
   return { ...assessment, questions };
 }
 
-/**
- * Locks the deck, so its author cannot change its cards halfway, and tells whether the section can be assessed on it:
- * assigned, seen by the teacher and not taken down by the moderation. Lock the deck before the assessment.
- */
-export async function lockAssignedDeck(client: PoolClient, actor: Actor, sectionId: number, deckId: number): Promise<boolean> {
-  await client.query('SELECT 1 FROM deck WHERE deck_id = $1 FOR UPDATE', [deckId]);
-  const { rowCount } = await client.query(
+/** The section can be assessed on the deck: assigned, seen by the teacher and not taken down by the moderation. */
+export async function isDeckAssigned(db: Db, actor: Actor, sectionId: number, deckId: number): Promise<boolean> {
+  const { rowCount } = await db.query(
     `${VISIBLE_DECKS} SELECT 1 FROM deck d JOIN deck_assignment x ON x.deck_id = d.deck_id AND x.section_id = $3
       WHERE d.deck_id = $2 AND NOT d.is_hidden AND d.deck_id IN (SELECT deck_id FROM visible_deck)`,
     [actor.userId, deckId, sectionId],
   );
   return rowCount === 1;
+}
+
+/** Like isDeckAssigned, with the deck locked so its author cannot change it halfway. Lock it before the assessment. */
+export async function lockAssignedDeck(client: PoolClient, actor: Actor, sectionId: number, deckId: number): Promise<boolean> {
+  await client.query('SELECT 1 FROM deck WHERE deck_id = $1 FOR UPDATE', [deckId]);
+  return isDeckAssigned(client, actor, sectionId, deckId);
 }

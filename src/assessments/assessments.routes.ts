@@ -1,4 +1,4 @@
-// Assessment routes of the teacher (screen 30, CU-12). The active institution travels in the path and the
+// Assessment routes of the teacher (screens 30 and 31, CU-12). The active institution travels in the path and the
 // service checks "teacher of this section".
 import { type Request, Router } from 'express';
 import type { Pool } from 'pg';
@@ -8,12 +8,21 @@ import type { AuthService } from '../auth/auth.service.js';
 import { parseBody } from '../auth/validation.js';
 import { createScoping } from '../scoping/index.js';
 import { createAssessmentsService } from './assessments.service.js';
-import { createAssessmentSchema, id } from './validation.js';
+import { createQuestionsService } from './questions.service.js';
+import {
+  addQuestionsSchema,
+  createAssessmentSchema,
+  id,
+  orderSchema,
+  promptSchema,
+  updateAssessmentSchema,
+} from './validation.js';
 
 const PATH = '/institutions/:institutionId/assessments';
 const ONE = `${PATH}/:assessmentId`;
 
 const params = z.object({ assessmentId: id('La evaluación no es válida.') });
+const questionParams = params.extend({ questionId: id('La pregunta no es válida.') });
 const actorOf = (req: Request) => ({ userId: req.userId!, institutionId: req.scope!.institutionId });
 const idOf = (req: Request) => parseBody(params, req.params).assessmentId;
 
@@ -22,6 +31,7 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
   const router = Router();
   const scoping = createScoping(pool);
   const assessments = createAssessmentsService(pool);
+  const questions = createQuestionsService(pool);
   router.use(
     PATH,
     requireAuth(auth),
@@ -35,6 +45,42 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
 
   router.get(ONE, async (req, res) => {
     res.json({ assessment: await assessments.detail(actorOf(req), idOf(req)) });
+  });
+
+  router.patch(ONE, async (req, res) => {
+    const patch = parseBody(updateAssessmentSchema, req.body);
+    res.json({ assessment: await assessments.update(actorOf(req), idOf(req), patch) });
+  });
+
+  router.delete(ONE, async (req, res) => {
+    await assessments.remove(actorOf(req), idOf(req));
+    res.status(204).end();
+  });
+
+  router.get(`${ONE}/available-cards`, async (req, res) => {
+    res.json({ cards: await questions.available(actorOf(req), idOf(req)) });
+  });
+
+  // Every change of the questions answers with the whole assessment, already renumbered.
+  router.post(`${ONE}/questions`, async (req, res) => {
+    const { cardIds } = parseBody(addQuestionsSchema, req.body);
+    res.status(201).json({ assessment: await questions.add(actorOf(req), idOf(req), cardIds) });
+  });
+
+  router.put(`${ONE}/questions/order`, async (req, res) => {
+    const { questionIds } = parseBody(orderSchema, req.body);
+    res.json({ assessment: await questions.reorder(actorOf(req), idOf(req), questionIds) });
+  });
+
+  router.patch(`${ONE}/questions/:questionId`, async (req, res) => {
+    const { assessmentId, questionId } = parseBody(questionParams, req.params);
+    const { prompt } = parseBody(promptSchema, req.body);
+    res.json({ assessment: await questions.rewrite(actorOf(req), assessmentId, questionId, prompt) });
+  });
+
+  router.delete(`${ONE}/questions/:questionId`, async (req, res) => {
+    const { assessmentId, questionId } = parseBody(questionParams, req.params);
+    res.json({ assessment: await questions.remove(actorOf(req), assessmentId, questionId) });
   });
 
   return router;

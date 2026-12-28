@@ -97,6 +97,27 @@ describe('POST /institutions/:institutionId/assessments', () => {
   });
 });
 
+describe('PATCH and DELETE of a draft', () => {
+  it('changes only what is sent and keeps the dates coherent', async () => {
+    const { assessmentId, ...draft } = await t.createDraft(deck.deckId, { opensAt: inHours(1), closesAt: inHours(3) });
+    const patch = (body: object) => t.send('patch', `${ASSESSMENTS}/${assessmentId}`, t.maria, body);
+    const res = await patch({ minMastery: 90, totalTimeMin: 20, showGrade: true });
+    expect(res.body.assessment).toEqual({ assessmentId, ...draft, minMastery: 90, totalTimeMin: 20, showGrade: true });
+    expect((await patch({ closesAt: inHours(0.5) })).body.error.fields).toHaveProperty('closesAt');
+    expect((await patch({ opensAt: draft.closesAt + 'Z' })).body.error.fields).toHaveProperty('closesAt');
+    expect((await patch({})).status).toBe(400);
+    expect((await patch({ opensAt: null, closesAt: null })).body.assessment).toMatchObject({ opensAt: null, closesAt: null });
+  });
+
+  it('deletes a draft with its questions, never a published assessment', async () => {
+    const { assessmentId } = await t.createDraft(deck.deckId);
+    expect((await t.send('delete', `${ASSESSMENTS}/${assessmentId}`, t.maria)).status).toBe(204);
+    expect(await t.query('SELECT 1 FROM question WHERE assessment_id = $1', [assessmentId])).toHaveLength(0);
+    expect((await t.send('get', `${ASSESSMENTS}/${assessmentId}`, t.maria)).body.error.code).toBe('ASSESSMENT_NOT_FOUND');
+    expect((await t.send('delete', `${ASSESSMENTS}/1`, t.maria)).body.error.code).toBe('ASSESSMENT_NOT_DRAFT');
+  });
+});
+
 describe('permissions', () => {
   it('belongs to the teacher of the section, inside the active institution', async () => {
     const { assessmentId } = await t.createDraft(deck.deckId);
@@ -106,6 +127,8 @@ describe('permissions', () => {
       return [
         create({}, token, path),
         t.send('get', `${path}/${assessmentId}`, token),
+        t.send('patch', `${path}/${assessmentId}`, token, { title: 'Ajena' }),
+        t.send('delete', `${path}/${assessmentId}`, token),
       ];
     };
     const codes = async (...args: Parameters<typeof attempts>) =>

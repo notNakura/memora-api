@@ -1,4 +1,4 @@
-// Input of the assessment form (screen 30, RF-18).
+// Input of the assessment form (screen 30, RF-18) and of the review of its questions (screen 31, RF-40).
 import { z } from 'zod';
 
 export const MAX_QUESTIONS = 200;
@@ -61,4 +61,30 @@ export const createAssessmentSchema = z
   })
   .refine(closesAfterOpening, { path: ['closesAt'], message: CLOSES_BEFORE_OPENING });
 
+/** Only what is sent changes. */
+export const updateAssessmentSchema = z
+  .object(fields)
+  .partial()
+  .refine((v) => Object.values(v).some((x) => x !== undefined), 'No hay cambios que guardar.');
+
+const idList = (message: string) =>
+  z
+    .array(z.int(message).positive(message).max(2_147_483_647, message), message)
+    .min(1, message)
+    .max(MAX_QUESTIONS, `Puedes enviar hasta ${MAX_QUESTIONS} a la vez.`)
+    .refine((ids) => new Set(ids).size === ids.length, 'Hay elementos repetidos.');
+
+export const addQuestionsSchema = z.object({ cardIds: idList('Elige al menos una tarjeta.') });
+export const orderSchema = z.object({ questionIds: idList('Envía todas las preguntas en su orden nuevo.') });
+export const promptSchema = z.object({
+  prompt: z
+    .string('Escribe el enunciado.')
+    .trim()
+    .min(1, 'Escribe el enunciado.')
+    .max(2000, 'El enunciado no puede tener más de 2000 caracteres.')
+    .refine(storable, NOT_STORABLE)
+    .nullable(),
+});
+
 export type NewAssessment = z.output<typeof createAssessmentSchema>;
+export type AssessmentPatch = z.output<typeof updateAssessmentSchema>;
