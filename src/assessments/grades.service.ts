@@ -80,7 +80,7 @@ const decimal = (value: number | undefined) => (value === undefined ? '' : Strin
 
 export function createGradesService(pool: Pool) {
   async function read(actor: Actor, assessmentId: number) {
-    const assessment = await findAssessment(pool, actor, assessmentId);
+    const assessment = await findAssessment(pool, actor, assessmentId, { archived: true });
     if (assessment.status === 'draft') {
       throw new ApiError(409, 'ASSESSMENT_NOT_PUBLISHED', 'Publica la evaluación para ver sus notas.');
     }

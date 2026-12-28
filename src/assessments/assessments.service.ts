@@ -133,12 +133,12 @@ export type Created = { assessment: Assessment; adjusted: { requested: number; c
 
 export function createAssessmentsService(pool: Pool) {
   return {
-    /** Newest first. Of every section of the teacher, or of one. */
-    async list(actor: Actor, sectionId?: number): Promise<AssessmentSummary[]> {
-      if (sectionId) await teacherSection(pool, actor.institutionId, actor.userId, sectionId);
+    /** Newest first. Of every current section of the teacher, or of one; or only of the archived ones, for their grades. */
+    async list(actor: Actor, sectionId?: number, archived = false): Promise<AssessmentSummary[]> {
+      if (sectionId && !archived) await teacherSection(pool, actor.institutionId, actor.userId, sectionId);
       const { rows } = await pool.query<AssessmentSummary>(
-        `${SUMMARY} AND ($3::int IS NULL OR a.section_id = $3) ORDER BY a.assessment_id DESC`,
-        [actor.userId, actor.institutionId, sectionId ?? null],
+        `${SUMMARY} AND s.is_archived = $4 AND ($3::int IS NULL OR a.section_id = $3) ORDER BY a.assessment_id DESC`,
+        [actor.userId, actor.institutionId, sectionId ?? null, archived],
       );
       return rows;
     },
