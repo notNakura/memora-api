@@ -3,6 +3,7 @@
 // The answers of an assessment become reviews here, when it is graded: the phones do not send them.
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { reviewedCard } from '../decks/asked-cards.js';
 import { type CardMemory, LEECH_LAPSES, targetRetention } from './fsrs.js';
 import { SCOPE } from './pull.js';
 import { applyLogged, type LoggedReview, memoryBefore, replay, sameProgress } from './replay.js';
@@ -116,7 +117,7 @@ type Result = Pick<LoggedReview, 'source' | 'rating' | 'responseTimeMs'> & { att
 async function loadResults(client: PoolClient, attemptIds: string[]) {
   if (!attemptIds.length) return [];
   const { rows } = await client.query<Result>(
-    `SELECT t.attempt_id AS "attemptId", q.card_id AS "cardId", ${millis('t.finished_at')} AS "atMs",
+    `SELECT t.attempt_id AS "attemptId", ${reviewedCard('q')} AS "cardId", ${millis('t.finished_at')} AS "atMs",
             CASE a.type WHEN 'diagnostic' THEN 'diagnostic' ELSE 'assessment' END AS source,
             CASE WHEN r.is_correct THEN 3 ELSE 1 END AS rating,
             COALESCE(NULLIF(r.response_time_ms, 0), ${UNANSWERED_MS}) AS "responseTimeMs"

@@ -1,5 +1,6 @@
 // Which assessments a teacher reaches and how they are read. Every query of the module starts here.
 import type { Pool, PoolClient } from 'pg';
+import { isAskedCopy } from '../decks/asked-cards.js';
 import { isAnswerable } from '../decks/options.js';
 import { VISIBLE_DECKS } from '../decks/visibility.js';
 import { ApiError } from '../http/errors.js';
@@ -102,7 +103,7 @@ export async function loadAssessment(db: Db, actor: Actor, assessmentId: number)
   const { rows: questions } = await db.query<Question>(
     `SELECT q.question_id AS "questionId", q.position, q.card_id AS "cardId", c.unit_id AS "unitId",
             COALESCE(q.prompt_override, c.front) AS prompt, q.prompt_override IS NOT NULL AS "isPromptEdited",
-            c.front AS "cardFront", ${isAnswerable('c')} AS "isUsable",
+            c.front AS "cardFront", ${isAnswerable('c')} OR ${isAskedCopy('c')} AS "isUsable",
             COALESCE((SELECT jsonb_agg(jsonb_build_object('optionId', o.option_id, 'text', o.text, 'isCorrect', o.is_correct)
                                        ORDER BY o.option_id)
                         FROM card_option o WHERE o.card_id = c.card_id), '[]') AS options

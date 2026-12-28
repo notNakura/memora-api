@@ -1,6 +1,7 @@
 // Attempts and answers that arrive by /sync/push (CU-13, RF-19, RNF-11). The phone says what the student chose and when;
 // whether it is right, the mastery and the grade are always computed here, once, when the attempt is finished.
 import type { PoolClient } from 'pg';
+import { reviewedCard } from '../decks/asked-cards.js';
 import { PHONE_DATE, REASONS, reject } from './rejections.js';
 
 type Payload = Record<string, unknown>;
@@ -136,11 +137,11 @@ const PLAN_DAYS = 3;
 async function createPlans(client: PoolClient, attemptIds: string[]) {
   await client.query(
     `WITH failed AS (
-       SELECT t.attempt_id, q.card_id, q.position
+       SELECT t.attempt_id, c.card_id, q.position
          FROM attempt t
          JOIN assessment a ON a.assessment_id = t.assessment_id AND a.creates_plan AND t.mastery_pct < a.min_mastery * 100
          JOIN question q ON q.assessment_id = a.assessment_id
-         JOIN card c ON c.card_id = q.card_id AND c.is_active
+         JOIN card c ON c.card_id = ${reviewedCard('q')} AND c.is_active
          LEFT JOIN answer r ON r.attempt_id = t.attempt_id AND r.question_id = q.question_id
         WHERE t.attempt_id = ANY($1) AND r.is_correct IS NOT TRUE
      ), plan AS (
