@@ -5,6 +5,7 @@ import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
 import { reviewedCard } from '../decks/asked-cards.js';
 import { STUDIABLE_CARDS, VISIBLE_DECKS } from '../decks/visibility.js';
+import { notifyReport } from '../reports/notices.js';
 import { addAnswer, addAttempt, isRetake, settleAttempts, updateAttempt } from './attempts.js';
 import { type PushedCards, recomputeCardStates, storeStateWithoutHistory } from './card-state.js';
 import { SCOPE } from './pull.js';
@@ -114,14 +115,21 @@ async function assertDeckVisible(client: PoolClient, userId: number, deckId: unk
   if (!rowCount) reject(REASONS.deckNotVisible);
 }
 
-/** A card can be reported if its deck is visible or came in an assessment (all_deck of the download). */
-async function assertCardVisible(client: PoolClient, userId: number, cardId: unknown) {
-  const { rowCount } = await client.query(
-    `${SCOPE} SELECT 1 FROM card c WHERE c.card_id = $2
+/**
+ * A card can be reported if its deck is visible or came in an assessment (all_deck of the download), and its institution
+ * is not suspended.
+ */
+async function assertCanReport(client: PoolClient, userId: number, cardId: unknown) {
+  const { rows } = await client.query<{ suspended: boolean }>(
+    `${SCOPE} SELECT i.status = 'suspended' AS suspended
+       FROM card c JOIN deck d USING (deck_id) JOIN subject USING (subject_id) JOIN area USING (area_id)
+       JOIN institution i USING (institution_id)
+      WHERE c.card_id = $2
        AND (c.deck_id IN (SELECT deck_id FROM visible_deck) OR c.deck_id IN (SELECT deck_id FROM all_deck))`,
     [userId, cardId],
   );
-  if (!rowCount) reject(REASONS.deckNotVisible);
+  if (!rows[0]) reject(REASONS.deckNotVisible);
+  if (rows[0].suspended) reject(REASONS.suspended);
 }
 
 /** A question may show a copy of a card its author corrected later: the report is about the card people go on using. */
@@ -240,6 +248,7 @@ async function applyChange(
     case 'error_report': {
       if (op !== 'insert') reject(REASONS.notAllowed);
       own(payload, 'reporter_id', userId);
+      if (payload.reported_at != null && !PHONE_DATE.test(String(payload.reported_at))) reject(REASONS.invalid);
       payload.card_id = await reportedCard(client, payload.card_id);
       // No UUID here: the server assigns report_id, so a resent report is recognised by its content.
       const same = await client.query<{ report_id: number }>(
@@ -248,13 +257,14 @@ async function applyChange(
         [payload.card_id, userId, payload.reason, payload.reported_at ?? null, payload.description ?? null],
       );
       if (same.rowCount) return { status: 'duplicate', serverId: same.rows[0].report_id };
-      await assertCardVisible(client, userId, payload.card_id);
+      await assertCanReport(client, userId, payload.card_id);
       const { columns, values } = pick(table, payload);
       const { rows } = await client.query<{ report_id: number }>(
         `INSERT INTO error_report (${columns.join(', ')}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')})
          RETURNING report_id`,
         values,
       );
+      await notifyReport(client, rows[0].report_id);
       return { status: 'applied', serverId: rows[0].report_id };
     }
 
