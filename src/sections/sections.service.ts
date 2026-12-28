@@ -1,5 +1,6 @@
 // Joining a section with its code (screen 5, RF-04, RF-60, RF-63, RF-65, CU-35).
 import type { Pool, PoolClient } from 'pg';
+import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import {
@@ -179,14 +180,35 @@ export function createSectionsService(pool: Pool) {
     /**
      * RF-35: an invited, pending or active enrollment of the caller becomes 'left' with ended_at.
      * Throws 404 ENROLLMENT_NOT_FOUND otherwise (unknown section, someone else's, or already ended).
+     * The log keeps the status it had: joining again overwrites the row, and /sync/push still has to accept what an
+     * active student had studied (src/decks/visibility.ts).
      */
     async leave(userId: number, sectionId: number): Promise<void> {
-      const { rowCount } = await pool.query(
-        `UPDATE enrollment SET status = 'left', ended_at = LOCALTIMESTAMP
-         WHERE section_id = $1 AND student_id = $2 AND status IN ('invited', 'pending', 'active')`,
-        [sectionId, userId],
-      );
-      if (!rowCount) throw new ApiError(404, 'ENROLLMENT_NOT_FOUND', 'No estás en esta sección.');
+      await withTransaction(pool, async (client) => {
+        const { rows } = await client.query<{ status: EnrollmentStatus; institution_id: number }>(
+          `SELECT e.status, t.institution_id
+             FROM enrollment e
+             JOIN section s ON s.section_id = e.section_id
+             JOIN academic_term t ON t.term_id = s.term_id
+            WHERE e.section_id = $1 AND e.student_id = $2 AND e.status IN ('invited', 'pending', 'active')
+            FOR UPDATE OF e`,
+          [sectionId, userId],
+        );
+        if (!rows[0]) throw new ApiError(404, 'ENROLLMENT_NOT_FOUND', 'No estás en esta sección.');
+        await client.query(
+          `UPDATE enrollment SET status = 'left', ended_at = LOCALTIMESTAMP WHERE section_id = $1 AND student_id = $2`,
+          [sectionId, userId],
+        );
+        await audit(client, {
+          userId,
+          institutionId: rows[0].institution_id,
+          action: 'enrollment_left',
+          tableName: 'enrollment',
+          recordId: `${sectionId}-${userId}`,
+          oldValue: { status: rows[0].status },
+          newValue: { status: 'left' },
+        });
+      });
     },
   };
 }

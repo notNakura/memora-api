@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { requireCompleteProfile } from '../auth/auth.routes.js';
 import type { AuthService } from '../auth/auth.service.js';
 import { parseBody } from '../auth/validation.js';
+import { largeJson } from '../http/large-json.js';
 import { pullChanges } from './pull.js';
 import { pushChanges } from './push.js';
 
@@ -47,7 +48,8 @@ export function syncRouter(auth: AuthService, pool: Pool): Router {
     res.json(await pullChanges(pool, req.userId!, since ?? null));
   });
 
-  router.post('/sync/push', ...allowed, async (req, res) => {
+  // Up to 500 changes per batch.
+  router.post('/sync/push', ...allowed, largeJson, async (req, res) => {
     const { device, changes } = parseBody(pushSchema, req.body);
     res.json(await pushChanges(pool, req.userId!, device ?? 'Memora', changes));
   });

@@ -31,6 +31,7 @@ con zod y pruebas con Vitest y Supertest.
 - Plan de refuerzo de 3 días con las tarjetas falladas cuando no se alcanza el mínimo; al completarlo se habilita el
   segundo intento, si la evaluación lo permite.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
+  Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
   `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
 
