@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { requireAuth } from '../auth/auth.routes.js';
 import type { AuthService } from '../auth/auth.service.js';
 import { parseBody } from '../auth/validation.js';
+import { largeJson } from '../http/large-json.js';
 import { createScoping } from '../scoping/index.js';
 import { createCatalogService } from './catalog.service.js';
 import { createDecksService } from './decks.service.js';
@@ -27,6 +28,7 @@ export function decksRouter({ auth, pool }: { auth: AuthService; pool: Pool }): 
     requireAuth(auth),
     scoping.requireInstitution({ param: 'institutionId' }),
     scoping.requireRole('student', 'teacher'),
+    largeJson, // a deck travels with all its cards
   );
 
   router.get(DECKS_PATH, async (req, res) => {
