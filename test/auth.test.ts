@@ -424,6 +424,8 @@ describe('PUT /me/profile (paso 3)', () => {
 
   it('activates the invited memberships and enrollments of a claimed roster account (CU-01 paso 9)', async () => {
     // Daniela (user 9) is preloaded with an invited membership in UNERG and an invited enrollment in section 1.
+    const invitedAt = '2026-10-01T08:00:00';
+    await ctx.pool.query('UPDATE enrollment SET enrolled_at = $1 WHERE student_id = 9', [invitedAt]);
     const reg = await register('daniela.suarez@gmail.com');
     const verified = await verify(reg.body.accessToken, ctx.mail.lastCode('daniela.suarez@gmail.com'));
     expect(verified.body.user).toMatchObject({
@@ -456,8 +458,35 @@ describe('PUT /me/profile (paso 3)', () => {
     });
     const membership = await ctx.pool.query('SELECT status FROM membership WHERE user_id = 9');
     expect(membership.rows).toEqual([{ status: 'active' }]);
-    const enrollment = await ctx.pool.query('SELECT status FROM enrollment WHERE student_id = 9');
-    expect(enrollment.rows).toEqual([{ status: 'active' }]);
+    const enrollment = await ctx.pool.query('SELECT status, enrolled_at > $1::timestamp AS moved FROM enrollment WHERE student_id = 9', [invitedAt]);
+    expect(enrollment.rows).toEqual([{ status: 'active', moved: true }]); // enrolled_at: when she got in, not when she was invited
+  });
+
+  it('repeats the whole step when PostgreSQL stops the activation of an enrollment by a deadlock', async () => {
+    const email = 'lista.interbloqueo@unerg.edu.ve';
+    const id = await insertPreloaded(email, null);
+    await ctx.pool.query(`INSERT INTO enrollment (section_id, student_id, status) VALUES (1, $1, 'invited')`, [id]);
+    const session = await signUpVerified(email);
+    // Only the first try fails: a sequence is not undone with the transaction.
+    await ctx.pool.query(`
+      CREATE SEQUENCE activation_tries;
+      CREATE FUNCTION stop_first_try() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF nextval('activation_tries') = 1 THEN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER stop_first_try BEFORE UPDATE ON enrollment FOR EACH ROW WHEN (NEW.student_id = ${id})
+        EXECUTE FUNCTION stop_first_try()`);
+    try {
+      expect((await putProfile(session.accessToken, { ...validProfile, nationalId: 'V-29111333' })).status).toBe(200);
+      const { rows } = await ctx.pool.query(
+        `SELECT status, (SELECT last_value::int FROM activation_tries) AS tries FROM enrollment WHERE student_id = $1`,
+        [id],
+      );
+      expect(rows).toEqual([{ status: 'active', tries: 2 }]);
+    } finally {
+      await ctx.pool.query('DROP TRIGGER stop_first_try ON enrollment; DROP FUNCTION stop_first_try(); DROP SEQUENCE activation_tries');
+    }
   });
 
   it('leaves an enrollment invited when its section is full and still activates the rest', async () => {

@@ -6,22 +6,74 @@ espaciada del Grupo 8 de Sistemas de Información III (UNERG).
 ## Tecnologías
 
 Node.js y TypeScript, Express 5, PostgreSQL 17, bcrypt para las contraseñas, tokens JWT firmados (jose), validación
-con zod y pruebas con Vitest y Supertest.
+con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
 
 ## Qué ofrece
 
 - Registro, verificación del correo por código, inicio de sesión y renovación de la sesión.
-- Límite de intentos en el inicio de sesión, el registro y los códigos de ingreso.
+- Recuperación de la contraseña con un código enviado al correo, pedido por la persona o por el administrador de su
+  institución. Al cambiarla se cierran las sesiones anteriores.
+- Límite de intentos en el inicio de sesión, el registro, la recuperación de la contraseña y los códigos de ingreso.
 - Ingreso a secciones e instituciones por código, según su modo de ingreso (abierto, con aprobación o solo inscritos).
 - Registro de instituciones, administración de áreas, usuarios, lista de inscritos (CSV), moderación y bitácora.
-- Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor.
+- Cuántos estudiantes activos hay por sexo y por grupo de edad (`GET /admin/institutions/:id/student-stats`), solo para el
+  administrador de la institución. Un grupo con menos de 5 personas llega sin su cantidad (`null`), y también el siguiente más
+  pequeño con los que empaten con él, para que no se pueda deducir restando. La edad se calcula con el día de Venezuela.
+- Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor. Cerrar un lapso archiva sus secciones, y sus
+  códigos dejan de servir; al reabrirlo siguen archivadas hasta que el administrador las restaure.
+- Retiro de un estudiante por el profesor de la sección (`DELETE /institutions/:id/teacher/sections/:id/students/:id`). Su historial
+  se conserva y recibe un aviso; su teléfono deja de recibir la sección. Si usa el código otra vez, espera la aprobación.
+- Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
+  Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
+  Corregir una tarjeta que ya se preguntó en una evaluación no cambia esa pregunta ni sus notas.
+- Tarjetas de imagen con zonas tapadas: una imagen y de 1 a 20 zonas, en proporción a ella y con su texto. Se califican como una sola
+  tarjeta; quien quiera repasar cada zona por separado crea una tarjeta por zona con la misma imagen. No llevan opciones, así que no
+  salen en evaluaciones ni retos, y no se importan por CSV. Un mazo puede tener hasta 50 imágenes distintas.
+- Imágenes de las tarjetas: se suben con `POST /institutions/:id/images` (el archivo es el cuerpo, JPEG o PNG de hasta 1 MB y 2560
+  píxeles por lado) y se descargan con `GET /images/:imageId`, solo quien puede ver un mazo que la usa o la tiene en una evaluación.
+  Se guardan en PostgreSQL sin la ubicación ni los demás datos ocultos de la foto. Hasta 300 imágenes y 50 MB entre los mazos de una
+  persona. Las que ninguna tarjeta usa se borran una vez al día, salvo las subidas en las últimas 24 horas.
+- Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
+- Lectura completa, aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
+- Evaluaciones del profesor sobre un mazo asignado a su sección, con una pregunta de cuatro opciones por tarjeta.
+  En el borrador se edita el enunciado y se ordenan, quitan y agregan preguntas.
+  Al publicarla llega a los estudiantes de la sección al sincronizar; después se puede editar, cerrar y reabrir.
+  Las preguntas dejan de poder cambiarse cuando abre.
+- Calificación de los intentos en el servidor a partir de las opciones elegidas. Un intento vale si empezó antes del
+  cierre, aunque llegue después, y la nota solo se envía al estudiante si el profesor decidió mostrarla.
+  Si la evaluación lo indica, cada acierto cuenta como Bien y cada fallo devuelve la tarjeta a Aprendiendo.
+- Tiempo extra o reapertura para un estudiante, con su justificación en la bitácora.
+- Notas de una evaluación para su profesor (`GET /institutions/:id/assessments/:id/grades`) y el mismo listado en CSV
+  para Excel (`…/grades.csv`). Si hay dos intentos, cuenta el de mayor dominio. También se consultan las de secciones
+  archivadas, que se listan con `GET /institutions/:id/assessments?archived=true`.
+- Anulación de un intento sin terminar (`DELETE …/assessments/:id/attempts/:attemptId`), para quien perdió el teléfono donde lo
+  empezó. Notas muestra cuáles hay y si ya se acabó su tiempo. El intento se borra y queda en la bitácora, que también sirve para
+  rechazar lo que envíe después ese teléfono; `/sync/pull` lo informa en `voided_attempt`. El estudiante recibe un aviso.
+- Plan de refuerzo de 3 días con las tarjetas falladas cuando no se alcanza el mínimo; al completarlo se habilita el
+  segundo intento, si la evaluación lo permite.
+- Evaluación diagnóstica de cada mazo, para no repasar desde cero lo que ya se sabe: de 5 a 10 tarjetas con opciones, repartidas entre
+  sus unidades. La crea el servidor al guardar o copiar el mazo (y al arrancar, para los anteriores), sin que el autor haga nada, y
+  llega en `/sync/pull` a quien puede ver el mazo y nunca lo ha estudiado. Se presenta una sola vez por mazo. Cada acierto deja la
+  tarjeta nueva En repaso, con la estabilidad de un primer Bien; las demás quedan como estaban. No tiene nota, plan ni avisos.
+  Al corregir, eliminar u ocultar una tarjeta de la muestra se crea otra, y quien ya había empezado termina la suya.
+- Reportes de error abiertos y tarjetas problemáticas (8 fallos o más) para el autor del mazo y, solo como consulta, para el
+  profesor que lo tiene asignado (`GET /institutions/:id/reports`). Nunca dice quién reportó ni quién falla la tarjeta.
+  El autor los cierra al corregir la tarjeta en su mazo o al descartarlos; los de contenido inapropiado los cierra el
+  administrador en moderación. Quien reportó recibe un aviso con la respuesta, que cita la tarjeta solo si todavía puede verla.
+- Avisos de evaluación nueva, por cerrar (un día antes), nota publicada y aval de un mazo, para quien sigue en la sección. Los de
+  cierre se crean cuando la persona sincroniza, así que no necesitan ningún proceso programado.
+- Insignias: «Unidad dominada», «Siete días» y «Primer reto superado». Se entregan una sola vez al sincronizar y no se quitan. La
+  regla está en `docs/05_logica_fsrs.md` de memora-app. Al arrancar, el servidor agrega al catálogo las que falten en la base.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
+  Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
+  El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
+  `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
 
 Cada consulta se limita a la institución activa y al rol de quien la hace.
 
 ## Cómo ejecutarlo
 
-Necesitas Node.js 20 o superior y Docker.
+Necesitas Node.js 22.12 o superior (versiones 22, 24 o 26 en adelante, las que admite Vitest) y Docker.
 
 ```bash
 npm install
@@ -32,7 +84,62 @@ npm run dev            # servidor en http://localhost:3000
 
 La base de datos se crea con `db/schema.sql`, que incluye datos de ejemplo.
 
-Mientras no haya una cuenta de correo configurada, el código de verificación se muestra en la consola del servidor.
+## Correo
+
+Los códigos de verificación y de cambio de contraseña se envían por SMTP. La cuenta se configura solo con variables de
+entorno:
+
+| Variable | Qué es | Ejemplo |
+|---|---|---|
+| `SMTP_HOST` | Servidor de correo | `smtp.gmail.com` |
+| `SMTP_PORT` | Puerto | `465` |
+| `SMTP_SECURITY` | `tls` (cifrado desde el inicio, puerto 465) o `starttls` (puerto 587) | `tls` |
+| `SMTP_USER` | Usuario de la cuenta | `cuenta@gmail.com` |
+| `SMTP_PASSWORD` | Contraseña de la cuenta | — |
+| `MAIL_FROM` | Remitente que ve la persona | `"Memora <cuenta@gmail.com>"` |
+
+- **En desarrollo**, sin ninguna de ellas, los códigos se muestran en la consola del servidor.
+- **En producción** define `NODE_ENV=production`: la API no arranca si falta alguna, y los códigos nunca salen por la
+  consola ni por los registros. **Si olvidas `NODE_ENV`** (o copias el `development` de `.env.example`) y tampoco defines
+  las variables del correo, la API arranca igual, nadie recibe correos y los códigos quedan escritos en la consola.
+
+Para usar una cuenta de Gmail:
+
+1. Activa la verificación en dos pasos de la cuenta de Google.
+2. Crea una contraseña de aplicación en <https://myaccount.google.com/apppasswords>.
+3. Pon esa contraseña de 16 letras, sin espacios, en `SMTP_PASSWORD`. La contraseña normal de la cuenta no sirve.
+4. Usa los valores de ejemplo de la tabla, con la misma dirección en `SMTP_USER` y en `MAIL_FROM`.
+
+Gmail limita cuántos correos puede enviar una cuenta al día.
+
+El servidor responde a la aplicación sin esperar al correo, para que ni la respuesta ni su duración revelen si una cuenta
+existe. Si el envío falla queda en el registro, por ejemplo `Email not sent (verification code, user 12): EAUTH 535`
+(usuario o contraseña del correo incorrectos), y la persona puede pedir otro código al minuto.
+
+## Suspender una institución o bloquear una cuenta
+
+Es una herramienta interna del equipo de Memora contra el abuso (CU-36). Se usa en la línea de comandos del servidor, con la
+misma configuración de la API; no tiene rutas HTTP ni pantalla. Solo muestra datos generales, nunca mazos, notas ni progreso.
+
+```bash
+npm run build                                   # una vez, después de actualizar el código
+npm run plataforma -- instituciones             # todas; con un texto, las que lo tienen en el nombre
+npm run plataforma -- suspender 12 --motivo "Contenido ofensivo" --por equipo@ejemplo.com
+npm run plataforma -- reactivar 12 --motivo "Lo corrigieron" --por equipo@ejemplo.com
+npm run plataforma -- bloquear persona@ejemplo.com --motivo "Acoso" --por equipo@ejemplo.com
+npm run plataforma -- desbloquear persona@ejemplo.com --motivo "Fue un error" --por equipo@ejemplo.com
+```
+
+- `instituciones` muestra el número, el nombre, el tipo, el estado, la fecha de registro y cuántos miembros y administradores
+  tiene. Ese número es el que piden `suspender` y `reactivar`.
+- `--por` es el correo de quien hace el cambio. Su cuenta debe tener `is_platform_admin`, que solo se da en la base de datos.
+  No pide contraseña: quien puede ejecutar la herramienta ya tiene acceso al servidor.
+- Antes de cambiar muestra a quién afecta y pide escribir «si». En un script se confirma con `--confirmar`.
+- Una institución suspendida queda en solo lectura. Sus administradores reciben un aviso al suspenderla y al reactivarla. El
+  aviso no dice el motivo, que puede nombrar a quien denunció.
+- Una cuenta bloqueada pierde el acceso en su siguiente petición, aunque tenga la sesión abierta.
+- Cada cambio queda en `audit_log` con su motivo y quién lo hizo, sin institución, así que no sale en la bitácora que ven los
+  administradores. Repetir una orden no cambia nada ni duplica avisos o registros.
 
 ## Pruebas
 

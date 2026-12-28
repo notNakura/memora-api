@@ -1,4 +1,5 @@
 // Offline sync (docs/07_sincronizacion.md): GET /sync/pull and POST /sync/push.
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTokenService } from '../src/auth/tokens.js';
@@ -86,6 +87,7 @@ describe('GET /sync/pull', () => {
   });
 
   it('with ?since only returns notifications created after the cursor', async () => {
+    await ctx.pool.query(`UPDATE notification SET created_at = created_at - INTERVAL '10 minutes'`);
     const first = await pull(ctx, luis);
     await ctx.pool.query(
       `INSERT INTO notification (user_id, type, title, body, created_at)
@@ -96,6 +98,23 @@ describe('GET /sync/pull', () => {
     expect(res.body.tables.notification.map((n: Row) => n.title)).toEqual(['Nuevo aviso']);
     // Status-bearing tables without updated_at always come in full.
     expect(ids(res.body.tables.institution, 'institution_id')).toEqual([1, 2]);
+  });
+
+  it('a notification being saved during a pull comes in the next one', async () => {
+    const saving = await ctx.pool.connect();
+    try {
+      await saving.query('BEGIN');
+      await saving.query(
+        `INSERT INTO notification (user_id, type, title, body) VALUES (3, 'membership_update', 'Guardado a la vez', 'Cuerpo')`,
+      );
+      const during = await pull(ctx, luis);
+      const titles = (res: request.Response) => res.body.tables.notification.map((n: Row) => n.title);
+      expect(titles(during)).not.toContain('Guardado a la vez');
+      await saving.query('COMMIT');
+      expect(titles(await pull(ctx, luis, during.body.cursor))).toContain('Guardado a la vez');
+    } finally {
+      saving.release();
+    }
   });
 
   it('rejects a cursor that is not a date', async () => {
@@ -158,6 +177,15 @@ describe('POST /sync/push', () => {
     await ctx.close();
   });
 
+  it('rejects a null character in the device name', async () => {
+    const res = await request(ctx.app)
+      .post('/sync/push')
+      .set('Authorization', `Bearer ${luis}`)
+      .send({ device: 'Android\0', changes: [] });
+    expect(res.status).toBe(400);
+    expect(res.body.error.fields.device).toBe('El nombre del dispositivo no es válido.');
+  });
+
   const review = (reviewId: string, occurredAt: string) => ({
     id: 1,
     table: 'review_log',
@@ -211,6 +239,34 @@ describe('POST /sync/push', () => {
     expect(rows[0].status).toBe('active');
   });
 
+  // JSON can carry an object whose toString is not a function: reading it as text throws.
+  it.each([
+    ['review_log', ['review_id', 'student_id', 'card_id', 'occurred_at']],
+    ['challenge', ['student_id', 'started_at']],
+    ['challenge_card', ['card_id']],
+    ['attempt', ['student_id', 'started_at', 'finished_at']],
+    ['card_state', ['student_id', 'card_id', 'last_review_at', 'stability']],
+    ['streak', ['student_id', 'last_activity_date']],
+    ['error_report', ['reporter_id', 'card_id', 'description']],
+    ['deck_subscription', ['student_id', 'deck_id', 'exam_date']],
+  ])('refuses only the change of %s that carries an object instead of a value', async (table, columns) => {
+    const { payload } = review(randomUUID(), '2026-11-20T10:07:00');
+    const valid = { ...payload, attempt_id: undefined, last_review_at: '2026-11-20T10:07:00', stability: 2 };
+    const objects: unknown[] = [{ toString: 1, valueOf: 1 }, {}, ['2026-11-20T10:07:00']];
+    const broken = columns.flatMap((column) => objects.map((value) => ({ table, op: 'insert', recordId: 'x', payload: { ...valid, [column]: value } })));
+    const good = review(randomUUID(), '2026-11-20T10:08:00');
+    const res = await push(ctx, luis, [...broken, good].map((c, id) => ({ ...c, id })));
+    expect(res.status).toBe(200);
+    const invalid = { status: 'rejected', reason: 'Los datos de este cambio no son válidos.' };
+    expect(res.body.results).toEqual([...broken.map((_, id) => ({ id, ...invalid })), { id: broken.length, status: 'applied' }]);
+  });
+
+  it('refuses only the change whose text does not fit', async () => {
+    const report = { table: 'error_report', op: 'insert', recordId: '-1', payload: { card_id: 1, reason: 'confusing', description: 'x'.repeat(501) } };
+    const res = await push(ctx, luis, [{ ...report, id: 1 }, { ...review(randomUUID(), '2026-11-20T10:09:00'), id: 2 }]);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(['rejected', 'applied']);
+  });
+
   it("rejects a change that carries another person's id", async () => {
     const change = review('7f1f7a1e-4a8b-4c55-9a59-333333333333', '2026-11-20T10:06:00');
     const res = await push(ctx, carla, [change]); // payload says student 3, caller is 4
@@ -235,6 +291,9 @@ describe('POST /sync/push', () => {
   });
 
   it('accepts an offline attempt started before closes_at and marks synced_at', async () => {
+    await ctx.pool.query(`UPDATE assessment SET opens_at = '2026-11-01T00:00:00'`);
+    await ctx.pool.query(`INSERT INTO reinforcement_plan (attempt_id, is_completed) SELECT attempt_id, TRUE FROM attempt
+                          ON CONFLICT (attempt_id) DO UPDATE SET is_completed = TRUE`);
     const res = await push(ctx, luis, [attempt('0a1b2c3d-0000-4000-8000-000000000001', 3, '2026-11-20T09:00:00')]);
     expect(res.body.results).toEqual([{ id: 20, status: 'applied' }]);
     const { rows } = await ctx.pool.query(`SELECT synced_at FROM attempt WHERE attempt_id = $1`, [
@@ -261,10 +320,10 @@ describe('POST /sync/push', () => {
     id: 30,
     table: 'card_state',
     op: 'update',
-    recordId: '3:2',
+    recordId: '3:3',
     payload: {
       student_id: 3,
-      card_id: 2,
+      card_id: 3,
       status: 'review',
       stability,
       difficulty: 5,
@@ -278,14 +337,15 @@ describe('POST /sync/push', () => {
   });
 
   // Dates after the seed reviews (stamped with the real clock) so the test does not depend on today.
-  it('keeps the card_state of the latest review: an older device state counts as a conflict', async () => {
+  // Card 3 has no reviews in review_log; with them card_state is computed from the log (test/card-state.test.ts).
+  it('without a review history keeps the newest card_state: an older device state counts as a conflict', async () => {
     const newer = await push(ctx, luis, [cardState('2099-01-02T10:00:00', 9.5)]);
     expect(newer.body).toMatchObject({ results: [{ id: 30, status: 'applied' }], conflicts: 0 });
 
     const older = await push(ctx, luis, [cardState('2099-01-01T08:00:00', 2.2)]);
     expect(older.body).toMatchObject({ results: [{ id: 30, status: 'applied', conflict: true }], conflicts: 1 });
 
-    const { rows } = await ctx.pool.query(`SELECT stability FROM card_state WHERE student_id = 3 AND card_id = 2`);
+    const { rows } = await ctx.pool.query(`SELECT stability FROM card_state WHERE student_id = 3 AND card_id = 3`);
     expect(Number(rows[0].stability)).toBe(9.5);
   });
 

@@ -11,6 +11,8 @@ export type RateLimiter = {
   hit(key: string): void;
   /** Gives back one event counted by `hit` in the current window. */
   release(key: string): void;
+  /** Forgets every event of the key. */
+  clear(key: string): void;
 };
 
 export type RateLimit = { limit: number; windowMs: number };
@@ -43,10 +45,13 @@ export function createRateLimiter({ limit, windowMs }: RateLimit, now: () => num
       const w = current(key);
       if (w && w.count > 0) w.count -= 1;
     },
+    clear(key) {
+      windows.delete(key);
+    },
   };
 }
 
-export const noRateLimit: RateLimiter = { check() {}, hit() {}, release() {} };
+export const noRateLimit: RateLimiter = { check() {}, hit() {}, release() {}, clear() {} };
 
 function tooManyAttempts(retryAfter: number) {
   const minutes = Math.max(1, Math.ceil(retryAfter / 60));
@@ -68,6 +73,11 @@ export const AUTH_RATE_LIMITS = {
   registerPerEmail: { limit: 5, windowMs: 60 * MINUTE },
   registerPerIp: { limit: 20, windowMs: 60 * MINUTE },
   resendPerUser: { limit: 5, windowMs: 60 * MINUTE },
+  forgotPerEmail: { limit: 5, windowMs: 60 * MINUTE },
+  forgotPerIp: { limit: 20, windowMs: 60 * MINUTE },
+  resetFailuresPerEmail: { limit: 5, windowMs: 15 * MINUTE },
+  resetFailuresPerIp: { limit: 20, windowMs: 15 * MINUTE },
+  adminResetPerMember: { limit: 5, windowMs: 60 * MINUTE },
 } satisfies Record<string, RateLimit>;
 
 export type AuthLimiters = Record<keyof typeof AUTH_RATE_LIMITS, RateLimiter>;
@@ -80,5 +90,10 @@ export function createAuthLimiters(mode: 'default' | 'off', now?: () => number):
     registerPerEmail: make(AUTH_RATE_LIMITS.registerPerEmail),
     registerPerIp: make(AUTH_RATE_LIMITS.registerPerIp),
     resendPerUser: make(AUTH_RATE_LIMITS.resendPerUser),
+    forgotPerEmail: make(AUTH_RATE_LIMITS.forgotPerEmail),
+    forgotPerIp: make(AUTH_RATE_LIMITS.forgotPerIp),
+    resetFailuresPerEmail: make(AUTH_RATE_LIMITS.resetFailuresPerEmail),
+    resetFailuresPerIp: make(AUTH_RATE_LIMITS.resetFailuresPerIp),
+    adminResetPerMember: make(AUTH_RATE_LIMITS.adminResetPerMember),
   };
 }

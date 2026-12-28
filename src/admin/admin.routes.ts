@@ -7,14 +7,18 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import { requireAuth } from '../auth/auth.routes.js';
 import type { AuthService } from '../auth/auth.service.js';
+import type { PasswordResetService } from '../auth/password-reset.js';
 import { parseBody } from '../auth/validation.js';
 import { csvText, readCsvBody as readCsv } from '../http/csv-body.js';
+import type { AuthLimiters } from '../http/rate-limit.js';
 import { createScoping } from '../scoping/index.js';
+import { localDay } from '../sync/local-day.js';
 import { createAreasService } from './areas.service.js';
 import { createMembersService } from './members.service.js';
 import { createModerationService } from './moderation.service.js';
 import { createRosterService } from './roster.service.js';
 import { areaNotFound, memberNotFound, parseRouteId } from './shared.js';
+import { studentStats } from './student-stats.js';
 
 const BASE = '/admin/institutions/:institutionId';
 
@@ -36,11 +40,6 @@ const isCalendarDate = (v: string) => {
   const parsed = new Date(`${v}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === v;
 };
-const today = () => {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
-};
 
 const joinSchema = z
   .object({
@@ -49,7 +48,7 @@ const joinSchema = z
       .string({ error: 'La fecha debe tener el formato AAAA-MM-DD.' })
       .regex(/^\d{4}-\d{2}-\d{2}$/, 'La fecha debe tener el formato AAAA-MM-DD.')
       .refine(isCalendarDate, 'La fecha no es válida.')
-      .refine((v) => v >= today(), 'La fecha de vencimiento debe ser hoy o una fecha futura.')
+      .refine((v) => v >= localDay(new Date()), 'La fecha de vencimiento debe ser hoy o una fecha futura.')
       .nullable()
       .optional(),
   })
@@ -108,8 +107,18 @@ const routeId = (raw: unknown, notFound: () => Error) => {
   return value;
 };
 
-/** Router of screens 34, 36 and 37; mount it in createApp: app.use(adminRouter({ auth, pool })). */
-export function adminRouter({ auth, pool }: { auth: AuthService; pool: Pool }): Router {
+/** Router of screens 34, 36 and 37; mount it in createApp. */
+export function adminRouter({
+  auth,
+  resets,
+  limits,
+  pool,
+}: {
+  auth: AuthService;
+  resets: PasswordResetService;
+  limits: Pick<AuthLimiters, 'adminResetPerMember'>;
+  pool: Pool;
+}): Router {
   const router = Router();
   const scoping = createScoping(pool);
   const inInstitution = [requireAuth(auth), scoping.requireInstitution({ param: 'institutionId' })];
@@ -118,7 +127,7 @@ export function adminRouter({ auth, pool }: { auth: AuthService; pool: Pool }): 
   const requestHandlers = [...inInstitution, scoping.requireRole('institution_admin', 'area_admin')];
 
   const areas = createAreasService(pool);
-  const members = createMembersService(pool);
+  const members = createMembersService(pool, resets);
   const roster = createRosterService(pool);
   const moderation = createModerationService(pool);
   const actor = (req: Request) => ({ userId: req.userId!, scope: req.scope! });
@@ -167,6 +176,9 @@ export function adminRouter({ auth, pool }: { auth: AuthService; pool: Pool }): 
     const filters = parseBody(membersQuery, req.query);
     res.json({ members: await members.list(req.scope!.institutionId, filters) });
   });
+  router.get(`${BASE}/student-stats`, ...institutionAdmin, async (req, res) => {
+    res.json({ stats: await studentStats(pool, req.scope!.institutionId) });
+  });
   router.get(`${BASE}/requests`, ...requestHandlers, async (req, res) => {
     res.json({ requests: await members.requests(req.scope!) });
   });
@@ -183,6 +195,16 @@ export function adminRouter({ auth, pool }: { auth: AuthService; pool: Pool }): 
   });
   router.post(`${BASE}/members/:membershipId/reinstate`, ...institutionAdmin, async (req, res) => {
     res.json({ member: await members.reinstate(actor(req), routeId(req.params.membershipId, memberNotFound)) });
+  });
+  router.post(`${BASE}/members/:membershipId/password-reset`, ...institutionAdmin, async (req, res) => {
+    const membershipId = routeId(req.params.membershipId, memberNotFound);
+    // With the institution in the key, the sends of a member never count for an admin of another one.
+    const key = `${req.scope!.institutionId}:${membershipId}`;
+    limits.adminResetPerMember.check(key);
+    await members.startPasswordReset(actor(req), membershipId);
+    limits.adminResetPerMember.hit(key);
+    // The admin never receives the code, only that it was sent.
+    res.status(204).end();
   });
   router.patch(`${BASE}/users/:userId/email`, ...institutionAdmin, async (req, res) => {
     const { email } = parseBody(emailSchema, req.body);

@@ -8,6 +8,7 @@ import { createEmailCodes } from '../src/auth/email-codes.js';
 import { createTokenService } from '../src/auth/tokens.js';
 import { createUserRepository } from '../src/auth/user.repository.js';
 import { ApiError, errorHandler } from '../src/http/errors.js';
+import { localDay, localTime } from '../src/sync/local-day.js';
 import { createFakeMailer, createTestContext, signUpComplete } from './helpers.js';
 
 let ctx: Awaited<ReturnType<typeof createTestContext>>;
@@ -234,6 +235,63 @@ describe('terms (RF-03: "El administrador de área no gestiona lapsos")', () => 
     expect(await auditRows(inst.id, 'term_reopened')).toHaveLength(1);
   });
 
+  it('closing a term archives its sections, and reopening it does not bring them back (RF-47)', async () => {
+    const inst = await insertInstitution();
+    const P = `/institutions/${inst.id}/academic`;
+    const other = await api('post', `${P}/terms`, inst.admin, { name: '2027-I', startsOn: '2027-03-01', endsOn: '2027-07-15' });
+    const subject = await api('post', `${P}/areas/${inst.areaA}/subjects`, inst.admin, { code: 'SI3', name: 'Sistemas III' });
+    const create = async (termId: number, name: string) =>
+      (await api('post', `${P}/subjects/${subject.body.subject.subjectId}/sections`, inst.admin, { termId, name, joinMode: 'open' })).body
+        .section;
+    const [open, archived, next] = [
+      await create(inst.term, 'Sección 1'),
+      await create(inst.term, 'Sección 2'),
+      await create(other.body.term.termId, 'Sección 1'),
+    ];
+    await api('patch', `${P}/sections/${archived.sectionId}`, inst.admin, { isArchived: true });
+    const isArchived = async () =>
+      (await ctx.pool.query('SELECT is_archived FROM section WHERE section_id = ANY($1) ORDER BY section_id', [
+        [open, archived, next].map((s) => s.sectionId),
+      ])).rows.map((r) => r.is_archived);
+    const student = await signUpComplete(ctx);
+    const lookup = () => request(ctx.app).get(`/sections/by-code/${open.joinCode}`).set('Authorization', `Bearer ${student.accessToken}`);
+    expect((await lookup()).status).toBe(200);
+
+    // Another change of the term archives nothing.
+    await api('patch', `${P}/terms/${inst.term}`, inst.admin, { endsOn: '2027-01-30' });
+    expect(await isArchived()).toEqual([false, true, false]);
+    await api('patch', `${P}/terms/${inst.term}`, inst.admin, { status: 'closed' });
+    expect(await isArchived()).toEqual([true, true, false]);
+    expect((await lookup()).body.error.code).toBe('JOIN_CODE_NOT_FOUND');
+    const audits = await auditRows(inst.id, 'section_archived');
+    expect(audits.map((a) => a.record_id)).toEqual([String(archived.sectionId), String(open.sectionId)]);
+    expect(audits[1]).toMatchObject({ user_id: inst.admin.id, old_value: { isArchived: false }, new_value: { isArchived: true } });
+
+    await api('patch', `${P}/terms/${inst.term}`, inst.admin, { status: 'open' });
+    expect(await isArchived()).toEqual([true, true, false]);
+  });
+
+  it('a section created while its term is being closed waits, and is not left open in it', async () => {
+    const inst = await insertInstitution();
+    const P = `/institutions/${inst.id}/academic`;
+    const subject = await api('post', `${P}/areas/${inst.areaA}/subjects`, inst.admin, { code: 'SI3', name: 'Sistemas III' });
+    const closing = await ctx.pool.connect();
+    try {
+      await closing.query('BEGIN');
+      await closing.query(`UPDATE academic_term SET status = 'closed' WHERE term_id = $1`, [inst.term]);
+      const creating = api('post', `${P}/subjects/${subject.body.subject.subjectId}/sections`, inst.admin, { termId: inst.term, name: 'Tarde' }).then((r) => r);
+      await expect
+        .poll(async () => (await ctx.pool.query(
+          `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        )).rows[0].n)
+        .toBe(1);
+      await closing.query('COMMIT');
+      expect((await creating).body.error.code).toBe('TERM_CLOSED');
+    } finally {
+      closing.release();
+    }
+  });
+
   it('deletes an unused term but not one with sections', async () => {
     const inst = await insertInstitution();
     const created = await api('post', `/institutions/${inst.id}/academic/terms`, inst.admin, {
@@ -386,7 +444,7 @@ describe('sections (code, mode, capacity, expiry, archive, teacher)', () => {
       name: 'Sección 1',
       teacherId: inst.teacher.id,
       capacity: 40,
-      codeExpiresAt: '2026-09-30',
+      codeExpiresAt: '2036-09-30',
     });
     expect(res.status).toBe(201);
     expect(res.body.section).toEqual({
@@ -400,7 +458,7 @@ describe('sections (code, mode, capacity, expiry, archive, teacher)', () => {
       joinCode: expect.stringMatching(/^[2-9A-HJ-NP-Z]{6}$/),
       joinMode: 'roster',
       capacity: 40,
-      codeExpiresAt: '2026-09-30T23:59:59',
+      codeExpiresAt: '2036-09-30T23:59:59',
       isArchived: false,
       teacherId: inst.teacher.id,
       teacherName: 'María Hernández',
@@ -412,6 +470,38 @@ describe('sections (code, mode, capacity, expiry, archive, teacher)', () => {
 
     const list = await api('get', `/institutions/${inst.id}/academic/areas/${inst.areaA}/sections?termId=${inst.term}`, inst.areaAdmin);
     expect(list.body.sections).toEqual([res.body.section]);
+  });
+
+  it('the same name with other capital letters is taken in its subject and term (409 SECTION_NAME_TAKEN)', async () => {
+    const { inst, subjectId } = await withSubject();
+    const P = `/institutions/${inst.id}/academic`;
+    const create = (name: string, subject = subjectId) =>
+      api('post', `${P}/subjects/${subject}/sections`, inst.admin, { termId: inst.term, name });
+    const first = await create('Sección A');
+    const repeated = await create('sección a');
+    expect(repeated.status).toBe(409);
+    expect(repeated.body.error.code).toBe('SECTION_NAME_TAKEN');
+    const both = await Promise.all([create('Sección B'), create('SECCIÓN B')]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+
+    const other = await api('post', `${P}/areas/${inst.areaA}/subjects`, inst.admin, { code: 'SI4', name: 'Sistemas IV' });
+    expect((await create('SECCIÓN A', other.body.subject.subjectId)).status).toBe(201);
+    const rename = (name: string) => api('patch', `${P}/sections/${first.body.section.sectionId}`, inst.admin, { name });
+    expect((await rename('sección b')).body.error.code).toBe('SECTION_NAME_TAKEN');
+    expect((await rename('SECCIÓN A')).body.section.name).toBe('SECCIÓN A');
+  });
+
+  it('does not create a section whose code already expired; today still works', async () => {
+    const { inst, subjectId } = await withSubject();
+    const create = (name: string, codeExpiresAt: string) =>
+      api('post', `/institutions/${inst.id}/academic/subjects/${subjectId}/sections`, inst.admin, { termId: inst.term, name, codeExpiresAt });
+    const now = Date.now();
+    for (const past of [localDay(new Date(now - 86_400_000)), localTime(new Date(now - 60_000))]) {
+      const res = await create('Vencida', past);
+      expect(res.status).toBe(400);
+      expect(res.body.error.fields).toEqual({ codeExpiresAt: 'La fecha de vencimiento no puede estar en el pasado.' });
+    }
+    expect((await create('Hoy', localDay(new Date(now)))).status).toBe(201);
   });
 
   it('only assigns an active teacher of the institution', async () => {

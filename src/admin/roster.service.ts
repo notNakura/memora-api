@@ -124,7 +124,7 @@ async function enrollmentFor(client: PoolClient, institutionId: number, userId: 
     await client.query(
       `INSERT INTO enrollment (section_id, student_id, status) VALUES ($1, $2, $3)
        ON CONFLICT (section_id, student_id) DO UPDATE
-         SET status = EXCLUDED.status, ended_at = NULL
+         SET status = EXCLUDED.status, enrolled_at = LOCALTIMESTAMP, ended_at = NULL
          WHERE enrollment.status NOT IN ('active', 'invited')`,
       [rows[0].section_id, userId, verified ? 'active' : 'invited'],
     );
@@ -229,7 +229,7 @@ export function createRosterService(pool: Pool) {
     /** "Última importación" of screen 36, read from the audit log. */
     async lastImport(institutionId: number) {
       const { rows } = await pool.query<{ occurred_at: string; new_value: string | null; actor: string }>(
-        `SELECT to_char(l.occurred_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS occurred_at, l.new_value,
+        `SELECT to_char(l.occurred_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at, l.new_value,
                 COALESCE(NULLIF(concat_ws(' ', u.first_names, u.last_names), ''), u.email) AS actor
            FROM audit_log l JOIN app_user u ON u.user_id = l.user_id
           WHERE l.institution_id = $1 AND l.action = 'roster_imported'

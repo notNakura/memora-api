@@ -11,6 +11,7 @@ import {
   notifyJoinRequest,
 } from './join-codes.js';
 import { type JoinOutcome, membershipStatus, upsertMembership } from './memberships.js';
+import { isCodeExpired } from '../sync/local-day.js';
 
 export type JoinRole = 'student' | 'teacher';
 
@@ -37,7 +38,7 @@ const nameTaken = () =>
 async function findInstitution(db: Pool | PoolClient, code: string, lock = false) {
   const { rows } = await db.query<InstitutionRow>(
     `SELECT institution_id, join_code, name, type, join_mode, status AS institution_status,
-            (code_expires_at IS NOT NULL AND code_expires_at <= LOCALTIMESTAMP) AS code_expired
+            ${isCodeExpired('code_expires_at')} AS code_expired
      FROM institution WHERE join_code = $1${lock ? ' FOR UPDATE' : ''}`,
     [code],
   );
@@ -97,7 +98,7 @@ export function createInstitutionsService(pool: Pool) {
           await notifyJoinRequest(
             client,
             userId,
-            admins.map((id) => ({ userId: id, link: 'usuarios' })),
+            admins.map((id) => ({ userId: id, link: `usuarios/institucion/${inst.institution_id}` })),
             `${name} pidió unirse a ${inst.name} como ${ROLE_NAMES[role]}.`,
           );
         }

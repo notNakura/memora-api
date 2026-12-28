@@ -5,6 +5,7 @@ import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import { generateInstitutionCode } from '../institutions/join-codes.js';
 import type { InstitutionScope } from '../scoping/index.js';
+import { isCodeExpired } from '../sync/local-day.js';
 import { areaNotFound, guardLastAdmin, memberNotFound, notifyMember, PERSON_NAME } from './shared.js';
 
 export type JoinMode = 'open' | 'approval' | 'roster';
@@ -51,7 +52,7 @@ async function joinSettings(db: Pool | PoolClient, institutionId: number): Promi
   }>(
     `SELECT i.join_code, i.join_mode,
             to_char(i.code_expires_at - interval '1 day', 'YYYY-MM-DD') AS expires_on,
-            (i.code_expires_at IS NOT NULL AND i.code_expires_at <= LOCALTIMESTAMP) AS code_expired,
+            ${isCodeExpired('i.code_expires_at')} AS code_expired,
             (SELECT count(*)::int FROM membership m WHERE m.institution_id = i.institution_id AND m.status = 'pending') AS pending
        FROM institution i WHERE i.institution_id = $1`,
     [institutionId],
@@ -73,6 +74,16 @@ async function findArea(db: Pool | PoolClient, institutionId: number, areaId: nu
   );
   if (!rows[0]) throw areaNotFound();
   return rows[0];
+}
+
+/** «Ingeniería» and «INGENIERÍA» are the same area for whoever chooses it. Two at once wait for each other. */
+async function checkAreaName(client: PoolClient, institutionId: number, name: string, exceptId: number | null = null) {
+  await client.query(`SELECT 1 FROM institution WHERE institution_id = $1 FOR NO KEY UPDATE`, [institutionId]);
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM area WHERE institution_id = $1 AND lower(name) = lower($2) AND area_id IS DISTINCT FROM $3 LIMIT 1`,
+    [institutionId, name, exceptId],
+  );
+  if (rowCount) throw areaNameTaken();
 }
 
 export function createAreasService(pool: Pool) {
@@ -132,6 +143,7 @@ export function createAreasService(pool: Pool) {
 
     async createArea({ userId, scope }: Actor, name: string) {
       return withTransaction(pool, async (client) => {
+        await checkAreaName(client, scope.institutionId, name);
         try {
           const { rows } = await client.query<{ area_id: number }>(
             `INSERT INTO area (institution_id, name) VALUES ($1, $2) RETURNING area_id`,
@@ -157,6 +169,7 @@ export function createAreasService(pool: Pool) {
     async renameArea({ userId, scope }: Actor, areaId: number, name: string) {
       return withTransaction(pool, async (client) => {
         const current = await findArea(client, scope.institutionId, areaId, true);
+        await checkAreaName(client, scope.institutionId, name, areaId);
         try {
           await client.query(`UPDATE area SET name = $2 WHERE area_id = $1`, [areaId, name]);
         } catch (err) {

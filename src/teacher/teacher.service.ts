@@ -8,9 +8,13 @@ import { randomInt } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
+import { VISIBLE_DECKS } from '../decks/visibility.js';
 import { ApiError } from '../http/errors.js';
 import { CODE_ALPHABET, sectionFull } from '../institutions/join-codes.js';
 import { membershipStatus, upsertMembership } from '../institutions/memberships.js';
+import { isCodeExpired, LOCAL_TODAY, localDateOf, today } from '../sync/local-day.js';
+import { STREAK_FIELDS } from '../sync/streak.js';
+import { type Streak, streakOn } from '../sync/streak-rules.js';
 import { parseRoster, type RosterRow } from './roster-csv.js';
 
 type Db = Pool | PoolClient;
@@ -71,7 +75,7 @@ const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompar
 const HEADER_SQL = `
   SELECT s.section_id, subj.code AS subject_code, subj.name AS subject_name, s.name AS section_name, t.name AS term_name,
          s.join_code, s.join_mode, s.capacity, to_char(s.code_expires_at, 'YYYY-MM-DD') AS code_expires_on,
-         (s.code_expires_at IS NOT NULL AND s.code_expires_at <= LOCALTIMESTAMP) AS code_expired,
+         ${isCodeExpired('s.code_expires_at')} AS code_expired,
          (SELECT COUNT(*)::int FROM enrollment e WHERE e.section_id = s.section_id AND e.status = 'active') AS active_count,
          (SELECT COUNT(*)::int FROM enrollment e WHERE e.section_id = s.section_id AND e.status = 'pending') AS pending_count,
          (SELECT COUNT(*)::int FROM enrollment e WHERE e.section_id = s.section_id AND e.status = 'invited') AS invited_count,
@@ -118,7 +122,7 @@ const toHeader = (r: HeaderRow): SectionHeader => ({
  * The section must be a non-archived section of the active institution taught by the caller. Anything
  * else is 404 SECTION_NOT_FOUND, so a teacher cannot probe other sections. `lock` serializes writes.
  */
-async function teacherSection(db: Db, institutionId: number, teacherId: number, sectionId: number, lock = false) {
+export async function teacherSection(db: Db, institutionId: number, teacherId: number, sectionId: number, lock = false) {
   const { rows } = await db.query<HeaderRow>(
     `${HEADER_SQL}
       WHERE s.section_id = $1 AND s.teacher_id = $2 AND t.institution_id = $3 AND NOT s.is_archived
@@ -219,18 +223,18 @@ const generateSectionCode = () => Array.from({ length: 6 }, () => CODE_ALPHABET[
 
 export type JoinSettingsPatch = { joinMode?: JoinMode; capacity?: number | null; codeExpiresOn?: string | null };
 
-type Actor = { userId: number; institutionId: number };
+export type Actor = { userId: number; institutionId: number };
+
+/** The person must have an active enrollment in the section (RNF-12). */
+export async function assertActiveStudent(db: Db, sectionId: number, studentId: number) {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM enrollment WHERE section_id = $1 AND student_id = $2 AND status = 'active'`,
+    [sectionId, studentId],
+  );
+  if (!rowCount) throw studentNotFound();
+}
 
 export function createTeacherService(pool: Pool) {
-  /** The person must have an active enrollment in the section (RNF-12). */
-  async function assertActiveStudent(db: Db, sectionId: number, studentId: number) {
-    const { rowCount } = await db.query(
-      `SELECT 1 FROM enrollment WHERE section_id = $1 AND student_id = $2 AND status = 'active'`,
-      [sectionId, studentId],
-    );
-    if (!rowCount) throw studentNotFound();
-  }
-
   /** Removed or rejected in any role of the institution: removed wins over rejected; null when neither. */
   async function adminDecision(db: Db, institutionId: number, userId: number) {
     const { rows } = await db.query<{ status: 'removed' | 'rejected' }>(
@@ -371,9 +375,10 @@ export function createTeacherService(pool: Pool) {
         [actor.userId, actor.institutionId],
       );
       const { rows: endorsements } = await pool.query<{ section_id: number; n: number }>(
-        `SELECT section_id, COUNT(*)::int AS n FROM deck_endorsement
-          WHERE status = 'pending' AND section_id = ANY($1::int[]) GROUP BY section_id`,
-        [rows.map((r) => r.section_id)],
+        `${VISIBLE_DECKS} SELECT section_id, COUNT(*)::int AS n FROM deck_endorsement
+          WHERE status = 'pending' AND section_id = ANY($2::int[]) AND deck_id IN (SELECT deck_id FROM visible_deck)
+          GROUP BY section_id`,
+        [actor.userId, rows.map((r) => r.section_id)],
       );
       return Promise.all(
         rows.map(async (r) => {
@@ -401,7 +406,7 @@ export function createTeacherService(pool: Pool) {
       }>(
         `SELECT e.student_id, concat_ws(' ', u.first_names, u.last_names) AS name,
                 to_char(lr.last, 'YYYY-MM-DD"T"HH24:MI:SS') AS last_review_at,
-                (CURRENT_DATE - lr.last::date) AS days_since_review,
+                (${LOCAL_TODAY} - ${localDateOf('lr.last')}) AS days_since_review,
                 EXISTS (
                   SELECT 1 FROM attempt a JOIN assessment x ON x.assessment_id = a.assessment_id
                    WHERE x.section_id = e.section_id AND a.student_id = e.student_id AND a.mastery_pct IS NOT NULL
@@ -463,7 +468,7 @@ export function createTeacherService(pool: Pool) {
         }
         await client.query(
           `UPDATE section SET join_mode = $2, capacity = $3,
-                  code_expires_at = CASE WHEN $4::date IS NULL THEN NULL ELSE $4::date + TIME '23:59' END
+                  code_expires_at = CASE WHEN $4::date IS NULL THEN NULL ELSE $4::date + TIME '23:59:59' END
             WHERE section_id = $1`,
           [sectionId, next.joinMode, next.capacity, next.codeExpiresOn],
         );
@@ -551,15 +556,17 @@ export function createTeacherService(pool: Pool) {
 
     /**
      * Screen 27 (RF-64, RF-66, CU-37 step 8): approves or rejects pending requests, one or in bulk, all or none.
-     * Each person gets a membership_update notice and each decision an audit row.
+     * Each person gets a membership_update notice and each decision an audit row. enrolled_at was the date of the
+     * request; approving makes it the date the person got in, and the audit row keeps the other one.
      */
     async decide(actor: Actor, sectionId: number, decision: 'approve' | 'reject', studentIds: number[]) {
       const ids = [...new Set(studentIds)];
       try {
         return await withTransaction(pool, async (client) => {
           const s = await teacherSection(client, actor.institutionId, actor.userId, sectionId, true);
-          const { rows } = await client.query<{ student_id: number }>(
-            `SELECT student_id FROM enrollment WHERE section_id = $1 AND student_id = ANY($2::int[]) AND status = 'pending'
+          const { rows } = await client.query<{ student_id: number; requested_at: string }>(
+            `SELECT student_id, to_char(enrolled_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS requested_at
+               FROM enrollment WHERE section_id = $1 AND student_id = ANY($2::int[]) AND status = 'pending'
              FOR UPDATE`,
             [sectionId, ids],
           );
@@ -568,12 +575,14 @@ export function createTeacherService(pool: Pool) {
           const place = `${s.subject_name} · ${s.section_name}`;
           for (const studentId of ids) {
             await client.query(
-              `UPDATE enrollment SET status = $3, reviewed_by = $4 WHERE section_id = $1 AND student_id = $2`,
-              [sectionId, studentId, status, actor.userId],
+              `UPDATE enrollment SET status = $3, reviewed_by = $4,
+                      enrolled_at = CASE WHEN $5::boolean THEN LOCALTIMESTAMP ELSE enrolled_at END
+                WHERE section_id = $1 AND student_id = $2`,
+              [sectionId, studentId, status, actor.userId, decision === 'approve'],
             );
             if (decision === 'approve') {
               await upsertMembership(client, studentId, actor.institutionId, 'student', 'active');
-              await notify(client, studentId, 'Solicitud aprobada', `Ya estás en ${place}.`, 'inicio');
+              await notify(client, studentId, 'Solicitud aprobada', `Ya estás en ${place}.`, `inicio/institucion/${actor.institutionId}`);
             } else {
               await notify(client, studentId, 'Solicitud rechazada', `Tu solicitud para ${place} no fue aprobada.`, null);
             }
@@ -583,7 +592,7 @@ export function createTeacherService(pool: Pool) {
               action: decision === 'approve' ? 'enrollment_approved' : 'enrollment_rejected',
               tableName: 'enrollment',
               recordId: `${sectionId}-${studentId}`,
-              oldValue: { status: 'pending' },
+              oldValue: { status: 'pending', requestedAt: rows.find((r) => r.student_id === studentId)!.requested_at },
               newValue: { status },
             });
           }
@@ -615,14 +624,14 @@ export function createTeacherService(pool: Pool) {
         ),
         pool.query<{ last_review_at: string | null; days_since_review: number | null }>(
           `SELECT to_char(MAX(occurred_at), 'YYYY-MM-DD"T"HH24:MI:SS') AS last_review_at,
-                  CURRENT_DATE - MAX(occurred_at)::date AS days_since_review
+                  ${LOCAL_TODAY} - ${localDateOf('MAX(occurred_at)')} AS days_since_review
              FROM review_log WHERE student_id = $1`,
           [studentId],
         ),
         pool.query<{ day: string; reviews: number }>(
           `SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
-                  (SELECT COUNT(*)::int FROM review_log r WHERE r.student_id = $1 AND r.occurred_at::date = d.day) AS reviews
-             FROM generate_series(CURRENT_DATE - ($2::int - 1), CURRENT_DATE, INTERVAL '1 day') AS d(day)
+                  (SELECT COUNT(*)::int FROM review_log r WHERE r.student_id = $1 AND ${localDateOf('r.occurred_at')} = d.day) AS reviews
+             FROM generate_series(${LOCAL_TODAY} - ($2::int - 1), ${LOCAL_TODAY}, INTERVAL '1 day') AS d(day)
             ORDER BY d.day`,
           [studentId, ACTIVITY_DAYS],
         ),
@@ -643,12 +652,9 @@ export function createTeacherService(pool: Pool) {
             ORDER BY cs.lapses DESC, c.card_id LIMIT $3`,
           [sectionId, studentId, HARDEST_CARDS],
         ),
-        pool.query<{ current_days: number; best_streak: number }>(
-          'SELECT current_days, best_streak FROM streak WHERE student_id = $1',
-          [studentId],
-        ),
+        pool.query<Streak>(`SELECT ${STREAK_FIELDS} FROM streak WHERE student_id = $1`, [studentId]),
         pool.query<{ days: number; day: number; is_completed: boolean }>(
-          `SELECT p.days, LEAST(p.days, GREATEST(1, CURRENT_DATE - p.created_at::date + 1))::int AS day, p.is_completed
+          `SELECT p.days, LEAST(p.days, GREATEST(1, ${LOCAL_TODAY} - ${localDateOf('p.created_at')} + 1))::int AS day, p.is_completed
              FROM reinforcement_plan p JOIN attempt a ON a.attempt_id = p.attempt_id
              JOIN assessment x ON x.assessment_id = a.assessment_id
             WHERE x.section_id = $1 AND a.student_id = $2
@@ -684,9 +690,39 @@ export function createTeacherService(pool: Pool) {
           grade: num(a.grade),
         })),
         hardestCards: hardest.rows.map((c) => ({ cardId: c.card_id, front: c.front, lapses: c.lapses })),
-        streak: streak.rows[0] ? { currentDays: streak.rows[0].current_days, bestStreak: streak.rows[0].best_streak } : null,
+        // The stored days are the ones of the last review: they do not go down by themselves when the streak is lost.
+        streak: streak.rows[0] ? { currentDays: streakOn(streak.rows[0], today()), bestStreak: streak.rows[0].best } : null,
         plan: plan.rows[0] ? { day: plan.rows[0].day, days: plan.rows[0].days, completed: plan.rows[0].is_completed } : null,
       };
+    },
+
+    /**
+     * RF-45: an active student out of the section. What they studied stays, and the log keeps the status they had, so
+     * /sync/push still accepts what they studied offline. With the code they can only ask to join again (sections.service.ts).
+     */
+    async removeStudent(actor: Actor, sectionId: number, studentId: number): Promise<void> {
+      await withTransaction(pool, async (client) => {
+        const s = await teacherSection(client, actor.institutionId, actor.userId, sectionId, true);
+        const { rows } = await client.query<{ name: string }>(
+          `UPDATE enrollment e SET status = 'removed', ended_at = LOCALTIMESTAMP
+             FROM app_user u
+            WHERE e.section_id = $1 AND e.student_id = $2 AND e.status = 'active' AND u.user_id = e.student_id
+           RETURNING concat_ws(' ', u.first_names, u.last_names) AS name`,
+          [sectionId, studentId],
+        );
+        if (!rows[0]) throw studentNotFound();
+        const place = `${s.subject_name} · ${s.section_name}`;
+        await notify(client, studentId, 'Te retiraron de una sección', `Ya no estás en ${place}. Tu historial se conserva.`, null);
+        await audit(client, {
+          userId: actor.userId,
+          institutionId: actor.institutionId,
+          action: 'student_removed',
+          tableName: 'enrollment',
+          recordId: `${sectionId}-${studentId}`,
+          oldValue: { status: 'active' },
+          newValue: { status: 'removed', name: rows[0].name },
+        });
+      });
     },
 
     /** RF-46 (CU-23 step 5, 5a): unlocks a unit of the section's subject with a reason; audited. */

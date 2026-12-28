@@ -5,6 +5,7 @@ import { randomInt } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
+import { lockAssignedDecks, shareAssignedDecks } from '../decks/assignments.js';
 import { ApiError } from '../http/errors.js';
 import { CODE_ALPHABET } from '../institutions/join-codes.js';
 import type {
@@ -136,6 +137,42 @@ const SECTION_CONFLICTS: Record<string, [string, string]> = {
   ],
 };
 
+const sectionNameTaken = () => new ApiError(409, ...SECTION_CONFLICTS.section_subject_id_term_id_name_key);
+
+/** «Sección A» and «sección a» are the same section for whoever chooses it. Two at once wait for each other. */
+async function checkSectionName(client: PoolClient, subjectId: number, termId: number, name: string, exceptId: number | null = null) {
+  await client.query(`SELECT 1 FROM subject WHERE subject_id = $1 FOR NO KEY UPDATE`, [subjectId]);
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM section WHERE subject_id = $1 AND term_id = $2 AND lower(name) = lower($3)
+        AND section_id IS DISTINCT FROM $4 LIMIT 1`,
+    [subjectId, termId, name, exceptId],
+  );
+  if (rowCount) throw sectionNameTaken();
+}
+
+/**
+ * RF-47: in the transaction that closes the term, already locked. Like updateSection, archiving locks no deck: only
+ * bringing a section back changes its decks. Reopening the term does not bring them back.
+ */
+async function archiveSections(client: PoolClient, actor: Actor, termId: number) {
+  const { rows } = await client.query<SectionRow>(
+    `${SECTION_SELECT} WHERE s.term_id = $1 AND NOT s.is_archived ORDER BY s.section_id FOR UPDATE OF s`,
+    [termId],
+  );
+  await client.query(`UPDATE section SET is_archived = TRUE WHERE section_id = ANY($1::int[])`, [rows.map((r) => r.section_id)]);
+  for (const section of rows.map(toSection)) {
+    await audit(client, {
+      userId: actor.userId,
+      institutionId: actor.institutionId,
+      action: 'section_archived',
+      tableName: 'section',
+      recordId: section.sectionId,
+      oldValue: section,
+      newValue: { ...section, isArchived: true },
+    });
+  }
+}
+
 const fit = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
 export function createAcademicService(pool: Pool) {
@@ -162,9 +199,9 @@ export function createAcademicService(pool: Pool) {
     return rows.map(toTerm);
   }
 
-  async function termFor(client: PoolClient, termId: number, institutionId: number, lock = false) {
+  async function termFor(client: PoolClient, termId: number, institutionId: number, lock: '' | 'FOR SHARE' | 'FOR UPDATE') {
     const { rows } = await client.query<TermRow>(
-      `SELECT ${TERM_COLUMNS} FROM academic_term WHERE term_id = $1 AND institution_id = $2${lock ? ' FOR UPDATE' : ''}`,
+      `SELECT ${TERM_COLUMNS} FROM academic_term WHERE term_id = $1 AND institution_id = $2 ${lock}`,
       [termId, institutionId],
     );
     if (!rows[0]) throw notFound();
@@ -267,7 +304,7 @@ export function createAcademicService(pool: Pool) {
       unique(
         () =>
           withTransaction(pool, async (client) => {
-            const old = await termFor(client, termId, actor.institutionId, true);
+            const old = await termFor(client, termId, actor.institutionId, 'FOR UPDATE');
             const next = { ...old, ...Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) };
             if (next.endsOn <= next.startsOn) {
               throw new ApiError(400, 'VALIDATION', 'Revisa los datos marcados.', { endsOn: END_AFTER_START });
@@ -289,6 +326,7 @@ export function createAcademicService(pool: Pool) {
               oldValue: old,
               newValue: term,
             });
+            if (action === 'term_closed') await archiveSections(client, actor, termId);
             return term;
           }),
         TERM_CONFLICTS,
@@ -296,7 +334,7 @@ export function createAcademicService(pool: Pool) {
 
     deleteTerm: (actor: Actor, termId: number) =>
       withTransaction(pool, async (client) => {
-        const old = await termFor(client, termId, actor.institutionId, true);
+        const old = await termFor(client, termId, actor.institutionId, 'FOR UPDATE');
         const used = await client.query(`SELECT 1 FROM section WHERE term_id = $1 LIMIT 1`, [termId]);
         if (used.rowCount) {
           throw new ApiError(409, 'TERM_IN_USE', 'Este lapso tiene secciones. Ciérralo en lugar de eliminarlo.');
@@ -473,11 +511,14 @@ export function createAcademicService(pool: Pool) {
       unique(
         () =>
           withTransaction(pool, async (client) => {
-            const term = await termFor(client, input.termId, actor.institutionId).catch(() => {
+            // Whoever is closing the term ends first, so no section is left open in it.
+            const term = await termFor(client, input.termId, actor.institutionId, 'FOR SHARE').catch((err) => {
+              if (!(err instanceof ApiError)) throw err;
               throw new ApiError(400, 'VALIDATION', 'Revisa los datos marcados.', { termId: 'Elige el lapso.' });
             });
             if (term.status === 'closed') throw new ApiError(409, 'TERM_CLOSED', 'Ese lapso está cerrado.');
             await assertTeacher(client, input.teacherId, actor.institutionId);
+            await checkSectionName(client, subjectId, input.termId, input.name);
             const { rows } = await client.query<{ section_id: number }>(
               `INSERT INTO section (subject_id, term_id, teacher_id, name, join_code, code_expires_at, join_mode, capacity)
                VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, 'roster'), $8) RETURNING section_id`,
@@ -510,9 +551,13 @@ export function createAcademicService(pool: Pool) {
       unique(
         () =>
           withTransaction(pool, async (client) => {
+            if (input.isArchived === false) await lockAssignedDecks(client, sectionId);
             await client.query(`SELECT 1 FROM section WHERE section_id = $1 FOR UPDATE`, [sectionId]);
             const old = await sectionById(client, sectionId);
             await assertTeacher(client, input.teacherId, actor.institutionId);
+            if (input.name !== undefined && input.name !== old.name) {
+              await checkSectionName(client, old.subjectId, old.termId, input.name, sectionId);
+            }
             const has = (key: keyof UpdateSection) => input[key] !== undefined;
             await client.query(
               `UPDATE section SET
@@ -555,6 +600,7 @@ export function createAcademicService(pool: Pool) {
               oldValue: old,
               newValue: section,
             });
+            if (action === 'section_restored') await shareAssignedDecks(client, actor, sectionId);
             return section;
           }),
         SECTION_CONFLICTS,

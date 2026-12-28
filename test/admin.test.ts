@@ -5,9 +5,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminRouter } from '../src/admin/index.js';
 import { createAuthService } from '../src/auth/auth.service.js';
 import { createEmailCodes } from '../src/auth/email-codes.js';
+import { createPasswordResetService } from '../src/auth/password-reset.js';
 import { createTokenService } from '../src/auth/tokens.js';
 import { createUserRepository } from '../src/auth/user.repository.js';
 import { ApiError, errorHandler } from '../src/http/errors.js';
+import { createAuthLimiters } from '../src/http/rate-limit.js';
 import { createFakeMailer, createTestContext, signUpComplete } from './helpers.js';
 
 let ctx: Awaited<ReturnType<typeof createTestContext>>;
@@ -15,20 +17,24 @@ let app: express.Express;
 
 beforeAll(async () => {
   ctx = await createTestContext();
+  const users = createUserRepository(ctx.pool);
+  const codes = createEmailCodes(ctx.config.jwtSecret);
+  const { mailer } = createFakeMailer();
   const auth = createAuthService({
     pool: ctx.pool,
-    users: createUserRepository(ctx.pool),
-    codes: createEmailCodes(ctx.config.jwtSecret),
+    users,
+    codes,
     tokens: createTokenService(ctx.config.jwtSecret, {
       access: ctx.config.accessTokenTtl,
       refresh: ctx.config.refreshTokenTtl,
     }),
-    mailer: createFakeMailer().mailer,
+    mailer,
   });
+  const resets = createPasswordResetService({ pool: ctx.pool, users, codes, mailer });
   // The same middleware order as createApp: JSON (100 kb) first, then the router.
   app = express();
   app.use(express.json({ limit: '100kb' }));
-  app.use(adminRouter({ auth, pool: ctx.pool }));
+  app.use(adminRouter({ auth, resets, limits: createAuthLimiters('off'), pool: ctx.pool }));
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', 'No encontramos lo que buscas.')));
   app.use(errorHandler);
 });
@@ -80,6 +86,27 @@ async function insertInstitution(status: 'active' | 'suspended' = 'active') {
   const areaId = await insertArea(institutionId, 'Odontología');
   return { institutionId, name: `Universidad ${code}`, code, admin, adminMembershipId, areaId };
 }
+
+/** Section «A» of a new subject and term; returns its code. */
+async function insertSection(institutionId: number, areaId: number, capacity: number | null = null) {
+  const subject = await ctx.pool.query(
+    `INSERT INTO subject (area_id, code, name) VALUES ($1, $2, 'Sistemas de Información III') RETURNING subject_id`,
+    [areaId, `SI${codeCounter}`],
+  );
+  const term = await ctx.pool.query(
+    `INSERT INTO academic_term (institution_id, name, starts_on, ends_on) VALUES ($1, $2, '2026-09-01', '2027-01-31') RETURNING term_id`,
+    [institutionId, `T${codeCounter}`],
+  );
+  const code = nextCode(6);
+  await ctx.pool.query(
+    `INSERT INTO section (subject_id, term_id, name, join_code, capacity) VALUES ($1, $2, 'A', $3, $4)`,
+    [subject.rows[0].subject_id, term.rows[0].term_id, code, capacity],
+  );
+  return code;
+}
+
+/** With its zone, so the phone does not read it as its own time. */
+const UTC_MOMENT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 
 const base = (institutionId: number) => `/admin/institutions/${institutionId}`;
 const as = (person: Person) => ({
@@ -202,6 +229,17 @@ describe('Áreas y administradores (screen 34)', () => {
       message: 'Ya existe un área con ese nombre en la institución.',
     });
     expect(await auditRows(inst.institutionId, 'area_created')).toHaveLength(1);
+  });
+
+  it('the same name with other capital letters is also taken, but an area can change its own', async () => {
+    const inst = await insertInstitution();
+    const areas = `${base(inst.institutionId)}/areas`;
+    expect((await as(inst.admin).post(areas, { name: 'ODONTOLOGÍA' })).body.error?.code).toBe('AREA_NAME_TAKEN');
+    const both = await Promise.all(['Medicina', 'MEDICINA'].map((name) => as(inst.admin).post(areas, { name })));
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+    const medicina = both.find((r) => r.status === 201)!.body.area.areaId;
+    expect((await as(inst.admin).patch(`${areas}/${medicina}`, { name: 'odontología' })).status).toBe(409);
+    expect((await as(inst.admin).patch(`${areas}/${inst.areaId}`, { name: 'ODONTOLOGÍA' })).status).toBe(200);
   });
 
   it('renames and deletes an area (audited); an area with subjects is kept (409 AREA_HAS_SUBJECTS)', async () => {
@@ -366,6 +404,14 @@ describe('Usuarios (screen 36)', () => {
     ]);
     const byId = await as(inst.admin).get(`${base(inst.institutionId)}/members?q=15000111`);
     expect(byId.body.members.map((m: { userId: number }) => m.userId)).toEqual([maria.id]);
+    for (const typed of ['V-15.000.111', 'v15000111', '15.000.111', '15.000']) {
+      const found = await as(inst.admin).get(`${base(inst.institutionId)}/members?q=${typed}`);
+      expect(found.body.members.map((m: { userId: number }) => m.userId)).toEqual([maria.id]);
+    }
+    for (const typed of ['V-99.999.999', '..', '- -']) {
+      const none = await as(inst.admin).get(`${base(inst.institutionId)}/members?q=${encodeURIComponent(typed)}`);
+      expect(none.body.members).toEqual([]);
+    }
     const removed = await as(inst.admin).get(`${base(inst.institutionId)}/members?status=removed&role=student`);
     expect(removed.body.members.map((m: { userId: number }) => m.userId)).toEqual([tomas.id]);
   });
@@ -536,23 +582,6 @@ describe('roster CSV import (screen 36, docs/06_importacion_csv.md)', () => {
       `V-14222${prefix}3;Gabriel;Rivas;gabriel.${prefix}@gmail.com;profesor;`,
     ].join('\n');
 
-  async function insertSection(institutionId: number, areaId: number, capacity: number | null = null) {
-    const subject = await ctx.pool.query(
-      `INSERT INTO subject (area_id, code, name) VALUES ($1, $2, 'Sistemas de Información III') RETURNING subject_id`,
-      [areaId, `SI${codeCounter}`],
-    );
-    const term = await ctx.pool.query(
-      `INSERT INTO academic_term (institution_id, name, starts_on, ends_on) VALUES ($1, $2, '2026-09-01', '2027-01-31') RETURNING term_id`,
-      [institutionId, `T${codeCounter}`],
-    );
-    const code = nextCode(6);
-    await ctx.pool.query(
-      `INSERT INTO section (subject_id, term_id, name, join_code, capacity) VALUES ($1, $2, 'A', $3, $4)`,
-      [subject.rows[0].subject_id, term.rows[0].term_id, code, capacity],
-    );
-    return code;
-  }
-
   const send = (inst: { institutionId: number; admin: Person }, kind: 'preview' | 'import', csv: string, fileName?: string) =>
     request(app)
       .post(`${base(inst.institutionId)}/roster/${kind}${fileName ? `?fileName=${encodeURIComponent(fileName)}` : ''}`)
@@ -618,6 +647,39 @@ describe('roster CSV import (screen 36, docs/06_importacion_csv.md)', () => {
 
     const last = await as(inst.admin).get(`${base(inst.institutionId)}/roster/last-import`);
     expect(last.body.lastImport).toMatchObject({ fileName: 'inscritos_SI3_2026-II.csv', created: 3, loaded: 3, errors: [] });
+    expect(last.body.lastImport.occurredAt).toMatch(UTC_MOMENT);
+    expect(Math.abs(Date.now() - Date.parse(last.body.lastImport.occurredAt))).toBeLessThan(60_000);
+  });
+
+  it('the enrollment date is when the list let the person in, not when they asked; someone already in keeps theirs', async () => {
+    const inst = await insertInstitution();
+    const code = await insertSection(inst.institutionId, inst.areaId);
+    const people = [
+      { nationalId: 'V-11111781', before: 'pending' },
+      { nationalId: 'V-11111782', before: 'active' },
+    ];
+    const lines = ['cedula,nombres,apellidos,correo,rol,seccion'];
+    for (const { nationalId, before } of people) {
+      const person = await signUpComplete(ctx, { nationalId });
+      await ctx.pool.query(
+        `INSERT INTO enrollment (section_id, student_id, status, enrolled_at)
+         SELECT s.section_id, u.user_id, $3, '2026-09-10 08:00' FROM section s, app_user u WHERE s.join_code = $1 AND u.email = $2`,
+        [code, person.email, before],
+      );
+      lines.push(`${nationalId},Ana,Ríos,${person.email},estudiante,${code}`);
+    }
+    const res = await send(inst, 'import', lines.join('\n'));
+    expect(res.body.roster).toMatchObject({ loaded: 2, errorCount: 0 });
+    const { rows } = await ctx.pool.query(
+      `SELECT u.national_id, e.status, e.enrolled_at > LOCALTIMESTAMP - INTERVAL '1 minute' AS now
+         FROM enrollment e JOIN section s ON s.section_id = e.section_id JOIN app_user u ON u.user_id = e.student_id
+        WHERE s.join_code = $1 ORDER BY u.national_id`,
+      [code],
+    );
+    expect(rows).toEqual([
+      { national_id: 'V-11111781', status: 'active', now: true },
+      { national_id: 'V-11111782', status: 'active', now: false },
+    ]);
   });
 
   it('marks row errors with their reason and loads only the valid rows', async () => {
@@ -724,8 +786,31 @@ describe('Moderación y bitácora (screen 37)', () => {
       },
     ]);
     expect(res.body.cards).toEqual([
-      { cardId, deckId, deckName: 'Física I – fórmulas', front: 'F = ?', reportCount: 3, isHidden: false },
+      { cardId, deckId, deckName: 'Física I – fórmulas', type: 'basic', front: 'F = ?', imageId: null, zones: [], reportCount: 3, isHidden: false },
     ]);
+  });
+
+  it('counts the students of the sections that have the deck assigned, once each', async () => {
+    const inst = await insertInstitution();
+    const { deckId } = await reportedDeck(inst, 1);
+    const [added, both, twice, left] = [await signUpComplete(ctx), await signUpComplete(ctx), await signUpComplete(ctx), await signUpComplete(ctx)];
+    const codes = [await insertSection(inst.institutionId, inst.areaId), await insertSection(inst.institutionId, inst.areaId)];
+    for (const code of codes) {
+      await ctx.pool.query(`INSERT INTO deck_assignment (deck_id, section_id) SELECT $1, section_id FROM section WHERE join_code = $2`, [deckId, code]);
+    }
+    const enroll = (code: string, userId: number, status: string) =>
+      ctx.pool.query(
+        `INSERT INTO enrollment (section_id, student_id, status, ended_at)
+         SELECT section_id, $2, $3::varchar, CASE WHEN $3::varchar = 'left' THEN LOCALTIMESTAMP END FROM section WHERE join_code = $1`,
+        [code, userId, status],
+      );
+    await enroll(codes[0], both.id, 'active');
+    await enroll(codes[0], twice.id, 'active');
+    await enroll(codes[1], twice.id, 'active');
+    await enroll(codes[0], left.id, 'left');
+    await ctx.pool.query(`INSERT INTO deck_subscription (student_id, deck_id) VALUES ($1, $3), ($2, $3)`, [added.id, both.id, deckId]);
+    const res = await as(inst.admin).get(`${base(inst.institutionId)}/moderation`);
+    expect(res.body.decks).toEqual([expect.objectContaining({ deckId, studentCount: 3 })]);
   });
 
   it('hides and restores a deck (RF-49): is_hidden, reports closed, audit rows', async () => {
@@ -796,6 +881,8 @@ describe('Moderación y bitácora (screen 37)', () => {
     expect(all.status).toBe(200);
     expect(all.body.entries.map((e: { action: string }) => e.action)).toEqual(['join_code_regenerated', 'area_created']);
     expect(all.body.entries[1]).toMatchObject({ actorName: 'Pedro Gómez', userId: inst.admin.id, newValue: { name: 'Derecho' } });
+    expect(all.body.entries[1].occurredAt).toMatch(UTC_MOMENT);
+    expect(Math.abs(Date.now() - Date.parse(all.body.entries[1].occurredAt))).toBeLessThan(60_000);
     expect(all.body.nextBefore).toEqual(all.body.entries[1].auditId);
 
     const next = await as(inst.admin).get(`${P}/audit?limit=2&before=${all.body.nextBefore}`);

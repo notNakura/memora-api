@@ -1,5 +1,6 @@
 // Joining a section with its code (screen 5, RF-04, RF-60, RF-63, RF-65, CU-35).
 import type { Pool, PoolClient } from 'pg';
+import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import {
@@ -10,6 +11,7 @@ import {
   sectionFull,
 } from '../institutions/join-codes.js';
 import { type JoinOutcome, upsertMembership } from '../institutions/memberships.js';
+import { isCodeExpired } from '../sync/local-day.js';
 
 type SectionRow = {
   section_id: number;
@@ -48,7 +50,7 @@ export type SectionPreview = {
 /** Archived sections are not found (they answer 404 like an unknown code). */
 const SELECT_SECTION = `
   SELECT s.section_id, s.join_code, s.join_mode, s.capacity,
-         (s.code_expires_at IS NOT NULL AND s.code_expires_at <= LOCALTIMESTAMP) AS code_expired,
+         ${isCodeExpired('s.code_expires_at')} AS code_expired,
          i.institution_id, i.name AS institution_name, i.status AS institution_status,
          a.name AS area_name, subj.name AS subject_name, s.name AS section_name, t.name AS term_name,
          s.teacher_id, NULLIF(concat_ws(' ', tu.first_names, tu.last_names), '') AS teacher_name,
@@ -88,16 +90,38 @@ async function wasRemoved(db: Pool | PoolClient, institutionId: number, userId: 
 }
 
 /**
+ * The teacher removed them and nobody let them in since. The status alone forgets it: asking to join again and then
+ * withdrawing the request, or having it rejected, leaves the row as left or rejected.
+ */
+async function wasRemovedFromSection(db: Pool | PoolClient, sectionId: number, userId: number): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM audit_log l
+      WHERE l.table_name = 'enrollment' AND l.record_id = $1 AND l.new_value::jsonb ->> 'status' = 'removed'
+        AND NOT EXISTS (SELECT 1 FROM audit_log x
+              WHERE x.table_name = 'enrollment' AND x.record_id = $1 AND x.audit_id > l.audit_id
+                AND (x.old_value::jsonb ->> 'status' IN ('active', 'invited') OR x.new_value::jsonb ->> 'status' = 'active'))`,
+    [`${sectionId}-${userId}`],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/**
  * RF-63: open -> active; approval -> pending; roster -> active only for an invited enrollment of this
  * user, otherwise pending. A pending or active enrollment is "already" (CU-35 6b). RF-65: a full section
  * accepts no more joins. Someone removed from the section or from its institution waits for approval,
  * whatever the mode (a removal is never undone by the person alone).
  */
-function decide(section: SectionRow, current: EnrollmentStatus | null, removedFromInstitution: boolean): JoinOutcome {
+function decide(
+  section: SectionRow,
+  current: EnrollmentStatus | null,
+  removedFromInstitution: boolean,
+  removedFromSection: boolean,
+): JoinOutcome {
   if (current === 'pending' || current === 'active') return 'already';
   if (section.capacity !== null && section.active_count >= section.capacity) throw sectionFull();
   if (current === 'removed' || removedFromInstitution) return 'pending';
   if (current === 'invited') return 'active';
+  if (removedFromSection) return 'pending';
   return section.join_mode === 'open' ? 'active' : 'pending';
 }
 
@@ -116,6 +140,7 @@ export function createSectionsService(pool: Pool) {
         s,
         await enrollmentStatus(pool, s.section_id, userId),
         await wasRemoved(pool, s.institution_id, userId),
+        await wasRemovedFromSection(pool, s.section_id, userId),
       );
       return {
         code: s.join_code,
@@ -143,6 +168,7 @@ export function createSectionsService(pool: Pool) {
             s,
             await enrollmentStatus(client, s.section_id, userId),
             await wasRemoved(client, s.institution_id, userId),
+            await wasRemovedFromSection(client, s.section_id, userId),
           );
           if (outcome === 'already') return outcome;
 
@@ -158,8 +184,8 @@ export function createSectionsService(pool: Pool) {
             const name = await displayName(client, userId);
             const admins = await institutionAdminIds(client, s.institution_id);
             const recipients = [
-              ...(s.teacher_id === null ? [] : [{ userId: s.teacher_id, link: 'solicitudes' }]),
-              ...admins.map((id) => ({ userId: id, link: 'usuarios' })),
+              ...(s.teacher_id === null ? [] : [{ userId: s.teacher_id, link: `solicitudes/seccion/${s.section_id}` }]),
+              ...admins.map((id) => ({ userId: id, link: `usuarios/institucion/${s.institution_id}` })),
             ];
             await notifyJoinRequest(
               client,
@@ -179,14 +205,35 @@ export function createSectionsService(pool: Pool) {
     /**
      * RF-35: an invited, pending or active enrollment of the caller becomes 'left' with ended_at.
      * Throws 404 ENROLLMENT_NOT_FOUND otherwise (unknown section, someone else's, or already ended).
+     * The log keeps the status it had: joining again overwrites the row, and /sync/push still has to accept what an
+     * active student had studied (src/decks/visibility.ts).
      */
     async leave(userId: number, sectionId: number): Promise<void> {
-      const { rowCount } = await pool.query(
-        `UPDATE enrollment SET status = 'left', ended_at = LOCALTIMESTAMP
-         WHERE section_id = $1 AND student_id = $2 AND status IN ('invited', 'pending', 'active')`,
-        [sectionId, userId],
-      );
-      if (!rowCount) throw new ApiError(404, 'ENROLLMENT_NOT_FOUND', 'No estás en esta sección.');
+      await withTransaction(pool, async (client) => {
+        const { rows } = await client.query<{ status: EnrollmentStatus; institution_id: number }>(
+          `SELECT e.status, t.institution_id
+             FROM enrollment e
+             JOIN section s ON s.section_id = e.section_id
+             JOIN academic_term t ON t.term_id = s.term_id
+            WHERE e.section_id = $1 AND e.student_id = $2 AND e.status IN ('invited', 'pending', 'active')
+            FOR UPDATE OF e`,
+          [sectionId, userId],
+        );
+        if (!rows[0]) throw new ApiError(404, 'ENROLLMENT_NOT_FOUND', 'No estás en esta sección.');
+        await client.query(
+          `UPDATE enrollment SET status = 'left', ended_at = LOCALTIMESTAMP WHERE section_id = $1 AND student_id = $2`,
+          [sectionId, userId],
+        );
+        await audit(client, {
+          userId,
+          institutionId: rows[0].institution_id,
+          action: 'enrollment_left',
+          tableName: 'enrollment',
+          recordId: `${sectionId}-${userId}`,
+          oldValue: { status: rows[0].status },
+          newValue: { status: 'left' },
+        });
+      });
     },
   };
 }

@@ -1,3 +1,5 @@
+import { loadMailConfig, type MailConfig } from './auth/mail-config.js';
+
 export type Config = {
   port: number;
   databaseUrl: string;
@@ -7,6 +9,8 @@ export type Config = {
   refreshTokenTtl: string;
   /** Proxies in front of the API (Express "trust proxy" hops); 0 = trust none. */
   trustProxy?: number;
+  /** null: the codes are written to the console (never in production). */
+  mail: MailConfig | null;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -23,6 +27,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     accessTokenTtl: '15m',
     refreshTokenTtl: '30d',
     trustProxy: parseTrustProxy(env.TRUST_PROXY),
+    mail: loadMailConfig(env),
   };
 }
 

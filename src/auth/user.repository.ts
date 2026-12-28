@@ -36,7 +36,7 @@ export type MembershipRow = {
   role: MembershipRole;
   status: MembershipStatus;
   area_id: number | null;
-  section_count: number; // active enrollments of this user in that institution
+  section_count: number; // sections taught (teacher) or active enrollments (other roles) in that institution
 };
 
 export type EnrollmentStatus = 'invited' | 'pending' | 'active';
@@ -114,6 +114,14 @@ export function createUserRepository(pool: Pool) {
     },
 
     /**
+     * Excludes `lock` and itself, but not the foreign keys that point to this user. An admin's reset writes
+     * its own id in email_code and audit_log, so with `lock` two admins resetting each other would deadlock.
+     */
+    async lockForCode(client: PoolClient, id: number): Promise<void> {
+      await client.query('SELECT 1 FROM app_user WHERE user_id = $1 FOR NO KEY UPDATE', [id]);
+    },
+
+    /**
      * Step 1: creates an unverified account, or sets the password of an existing unverified one
      * (self-registered or preloaded with password_hash NULL). Returns null when the email belongs
      * to a verified account, which is left untouched.
@@ -127,6 +135,11 @@ export function createUserRepository(pool: Pool) {
         [email, passwordHash],
       );
       return rows[0]?.user_id ?? null;
+    },
+
+    /** Replaces the password; tokens issued for the previous one stop working (credential version). */
+    async setPassword(client: PoolClient, id: number, passwordHash: string): Promise<void> {
+      await client.query('UPDATE app_user SET password_hash = $2 WHERE user_id = $1', [id, passwordHash]);
     },
 
     async markEmailVerified(client: PoolClient, id: number): Promise<void> {
@@ -173,9 +186,10 @@ export function createUserRepository(pool: Pool) {
       return rows.map((r) => r.section_id);
     },
 
+    /** enrolled_at is when the person got in, so it moves when a request or an invitation becomes active. */
     async activateEnrollment(client: PoolClient, id: number, sectionId: number): Promise<void> {
       await client.query(
-        `UPDATE enrollment SET status = 'active' WHERE student_id = $1 AND section_id = $2 AND status = 'invited'`,
+        `UPDATE enrollment SET status = 'active', enrolled_at = LOCALTIMESTAMP WHERE student_id = $1 AND section_id = $2 AND status = 'invited'`,
         [id, sectionId],
       );
     },
@@ -184,11 +198,12 @@ export function createUserRepository(pool: Pool) {
     async listMemberships(id: number, db: Db = pool): Promise<MembershipRow[]> {
       const { rows } = await db.query<MembershipRow>(
         `SELECT m.institution_id, i.name AS institution_name, i.type AS institution_type, m.role, m.status, m.area_id,
-                (SELECT COUNT(*)::int FROM enrollment e
-                   JOIN section s ON s.section_id = e.section_id
+                (SELECT COUNT(*)::int FROM section s
                    JOIN academic_term t ON t.term_id = s.term_id
-                 WHERE e.student_id = m.user_id AND e.status = 'active'
-                   AND t.institution_id = m.institution_id) AS section_count
+                 WHERE t.institution_id = m.institution_id
+                   AND CASE WHEN m.role = 'teacher' THEN s.teacher_id = m.user_id AND NOT s.is_archived
+                       ELSE EXISTS (SELECT 1 FROM enrollment e WHERE e.section_id = s.section_id
+                                       AND e.student_id = m.user_id AND e.status = 'active') END) AS section_count
          FROM membership m JOIN institution i ON i.institution_id = m.institution_id
          WHERE m.user_id = $1 AND m.status IN ('invited', 'pending', 'active')
          ORDER BY m.membership_id`,

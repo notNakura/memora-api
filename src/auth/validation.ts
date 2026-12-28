@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ApiError } from '../http/errors.js';
+import { localDay } from '../sync/local-day.js';
 
 const MIN_BIRTH_DATE = '1920-01-01'; // app_user CHECK constraint
 
@@ -51,7 +52,7 @@ const birthDate = z
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'La fecha debe tener el formato AAAA-MM-DD.')
   .refine(isCalendarDate, 'La fecha no es válida.')
   .refine((v) => v >= MIN_BIRTH_DATE, 'La fecha de nacimiento no puede ser anterior a 1920.')
-  .refine((v) => v <= new Date().toISOString().slice(0, 10), 'La fecha de nacimiento no puede estar en el futuro.')
+  .refine((v) => v <= localDay(new Date()), 'La fecha de nacimiento no puede estar en el futuro.')
   .nullish()
   .transform((v) => v ?? null);
 
@@ -70,9 +71,16 @@ export const profileSchema = z.object({
     .transform((v) => v ?? null),
 });
 
-export const verifyEmailSchema = z.object({
-  code: z.string({ error: 'Escribe el código de 6 dígitos.' }).trim().regex(/^\d{6}$/, 'Escribe el código de 6 dígitos.'),
-});
+const code = z
+  .string({ error: 'Escribe el código de 6 dígitos.' })
+  .trim()
+  .regex(/^\d{6}$/, 'Escribe el código de 6 dígitos.');
+
+export const verifyEmailSchema = z.object({ code });
+
+/** "¿Olvidaste tu contraseña?" (CU-01 1b): ask for the code, then choose a new password with it. */
+export const forgotPasswordSchema = z.object({ email });
+export const resetPasswordSchema = z.object({ email, code, password });
 
 export const loginSchema = z.object({
   email,
