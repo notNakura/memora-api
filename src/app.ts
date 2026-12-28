@@ -18,6 +18,7 @@ import { sectionsRouter } from './sections/sections.routes.js';
 import { createSectionsService } from './sections/sections.service.js';
 import { academicRouter } from './academic/index.js';
 import { adminRouter } from './admin/index.js';
+import { DECKS_PATH, decksRouter } from './decks/index.js';
 import { teacherRouter } from './teacher/index.js';
 import { scopedRouter } from './scoping/index.js';
 import { syncRouter } from './sync/sync.routes.js';
@@ -51,6 +52,7 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   app.set('trust proxy', deps.trustProxy ?? config.trustProxy ?? 0);
   // Native apps send no Origin header; browsers (Expo web) are limited to the configured origins.
   app.use(cors({ origin: config.corsOrigins }));
+  app.use(DECKS_PATH, express.json({ limit: '1mb' })); // a deck travels with all its cards
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/health', (_req, res) => {
@@ -68,6 +70,7 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   app.use(academicRouter({ auth, pool }));
   app.use(adminRouter({ auth, pool }));
   app.use(teacherRouter({ auth, pool }));
+  app.use(decksRouter({ auth, pool }));
 
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', 'No encontramos lo que buscas.')));
   app.use(errorHandler);
