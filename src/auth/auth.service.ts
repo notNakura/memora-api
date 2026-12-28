@@ -4,7 +4,7 @@ import { ApiError } from '../http/errors.js';
 import { type EmailCodes, MAX_ATTEMPTS, resendTooSoon } from './email-codes.js';
 import type { Mailer } from './mailer.js';
 import { hashPassword, verifyPassword } from './passwords.js';
-import type { TokenPair, TokenService } from './tokens.js';
+import type { TokenClaims, TokenPair, TokenService } from './tokens.js';
 import {
   DuplicateNationalIdError,
   type EnrollmentRow,
@@ -153,24 +153,34 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
     };
   };
 
-  const sessionFor = async (userId: number): Promise<Session> => {
+  /** The password must still be the one the caller proved; a reset may have replaced it meanwhile. */
+  const assertSameCredential = (user: UserRow, credentialVersion: string) => {
+    if (tokens.credentialVersion(user.password_hash) !== credentialVersion) throw sessionExpired();
+  };
+
+  /**
+   * New session for whoever proved the password (or a token of it) with that credential version.
+   * Without the check, an old password or token used during a reset would get a session of the new one.
+   */
+  const sessionFor = async (userId: number, credentialVersion: string): Promise<Session> => {
     const user = await users.findById(userId);
     if (!user) throw sessionExpired();
+    assertSameCredential(user, credentialVersion);
     return { user: await toPublicUser(user), ...(await tokens.issue(user.user_id, user.password_hash)) };
   };
 
   /**
-   * Loads the user behind a token; rejects inactive accounts (RF-50) and tokens issued for a
+   * Claims of a token whose user can use it; rejects inactive accounts (RF-50) and tokens issued for a
    * password that was replaced since (repeating step 1 must lock out earlier sessions).
    */
-  const activeUserFromToken = async (token: string, typ: 'access' | 'refresh') => {
+  const activeClaims = async (token: string, typ: 'access' | 'refresh'): Promise<TokenClaims> => {
     const claims = await tokens.verify(token, typ);
     if (claims === null) throw sessionExpired();
     const user = await users.findById(claims.userId);
     if (!user) throw sessionExpired();
-    if (tokens.credentialVersion(user.password_hash) !== claims.credentialVersion) throw sessionExpired();
+    assertSameCredential(user, claims.credentialVersion);
     if (!user.is_active) throw accountDisabled();
-    return user;
+    return claims;
   };
 
   /** Activates roster invitations; a full section leaves only that enrollment invited. */
@@ -207,11 +217,11 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
         return { userId: id, sendCode: true };
       });
       if (sendCode) await mailer.sendVerificationCode(email, code);
-      return sessionFor(userId);
+      return sessionFor(userId, tokens.credentialVersion(passwordHash));
     },
 
     /** Step 2 (RF-68): 6-digit code, 15 minutes, voided after 5 failed attempts. */
-    async verifyEmail(userId: number, code: string): Promise<Session> {
+    async verifyEmail({ userId, credentialVersion }: TokenClaims, code: string): Promise<Session> {
       // null: verified. Otherwise the reason to reject; failed attempts are committed before answering.
       const failure = await withTransaction(pool, async (client): Promise<ApiError | null> => {
         const user = await users.findById(userId, client);
@@ -235,7 +245,7 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
         return null;
       });
       if (failure) throw failure;
-      return sessionFor(userId);
+      return sessionFor(userId, credentialVersion);
     },
 
     /** Sends a new verification code at most once every 60 seconds; the previous code stops working. */
@@ -255,11 +265,12 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
     },
 
     /** Step 3: personal data; activates the roster invitations of this account (CU-01 step 9). */
-    async updateProfile(userId: number, data: ProfileData): Promise<Session> {
+    async updateProfile({ userId, credentialVersion }: TokenClaims, data: ProfileData): Promise<Session> {
       await withTransaction(pool, async (client) => {
         await users.lock(client, userId);
         const user = await users.findById(userId, client);
         if (!user) throw sessionExpired();
+        assertSameCredential(user, credentialVersion);
         if (user.email_verified_at === null) throw emailNotVerified();
         const holder = await users.nationalIdHolder(client, data.nationalId, userId);
         if (holder === 'roster') throw nationalIdInRoster();
@@ -272,7 +283,7 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
         }
         await activateRoster(client, userId);
       });
-      return sessionFor(userId);
+      return sessionFor(userId, credentialVersion);
     },
 
     /** Works for unverified accounts too; preloaded accounts without password get the same 401. */
@@ -281,16 +292,17 @@ export function createAuthService({ pool, users, codes, tokens, mailer }: Deps) 
       const ok = await verifyPassword(password, user?.password_hash ?? null);
       if (!user || user.password_hash === null || !ok) throw invalidCredentials();
       if (!user.is_active) throw accountDisabled();
-      return sessionFor(user.user_id);
+      return sessionFor(user.user_id, tokens.credentialVersion(user.password_hash));
     },
 
     async refresh(refreshToken: string): Promise<Session> {
-      return sessionFor((await activeUserFromToken(refreshToken, 'refresh')).user_id);
+      const { userId, credentialVersion } = await activeClaims(refreshToken, 'refresh');
+      return sessionFor(userId, credentialVersion);
     },
 
-    /** Returns the id of the active user behind an access token. */
-    async authenticate(accessToken: string): Promise<number> {
-      return (await activeUserFromToken(accessToken, 'access')).user_id;
+    /** Returns the claims of an access token of an active user. */
+    async authenticate(accessToken: string): Promise<TokenClaims> {
+      return activeClaims(accessToken, 'access');
     },
 
     /** Throws 403 PROFILE_INCOMPLETE unless the email is verified and the profile is complete. */

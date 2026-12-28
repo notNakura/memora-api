@@ -2,10 +2,13 @@
 import { randomBytes } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createAuthService } from '../src/auth/auth.service.js';
 import { createEmailCodes } from '../src/auth/email-codes.js';
 import { createPasswordResetService } from '../src/auth/password-reset.js';
+import { hashPassword } from '../src/auth/passwords.js';
+import { createTokenService } from '../src/auth/tokens.js';
 import { createUserRepository } from '../src/auth/user.repository.js';
-import { createTestContext, signUpComplete } from './helpers.js';
+import { createTestContext, signUpComplete, validProfile } from './helpers.js';
 
 type Context = Awaited<ReturnType<typeof createTestContext>>;
 let ctx: Context;
@@ -287,6 +290,84 @@ describe('POST /auth/password/reset', () => {
     expect((await codeRows(email))[0]).toMatchObject({ attempts: 0, used_at: null });
     const res = await reset(email, '12');
     expect(res.body.error.fields).toEqual({ code: 'Escribe el código de 6 dígitos.' });
+  });
+});
+
+describe('a reset that commits while an old credential is being used', () => {
+  const expired = { status: 401, code: 'SESSION_EXPIRED' };
+  const replacePassword = async (email: string) =>
+    ctx.pool.query('UPDATE app_user SET password_hash = $2 WHERE email = $1', [email, await hashPassword(NEW_PASSWORD)]);
+  const tokens = () =>
+    createTokenService(ctx.config.jwtSecret, { access: ctx.config.accessTokenTtl, refresh: ctx.config.refreshTokenTtl });
+  /** Auth service where the password is replaced right after the first read of the user. */
+  function racingAuth(email: string) {
+    const users = createUserRepository(ctx.pool);
+    let raced = false;
+    const thenReplace =
+      <A extends unknown[], R>(read: (...args: A) => Promise<R>) =>
+      async (...args: A) => {
+        const row = await read(...args);
+        if (!raced) {
+          raced = true;
+          await replacePassword(email);
+        }
+        return row;
+      };
+    return createAuthService({
+      pool: ctx.pool,
+      users: { ...users, findByEmail: thenReplace(users.findByEmail), findById: thenReplace(users.findById) },
+      codes: createEmailCodes(ctx.config.jwtSecret),
+      tokens: tokens(),
+      mailer: ctx.mail.mailer,
+    });
+  }
+
+  it('gives no session to a sign in with the old password', async () => {
+    const { email } = await verifiedAccount();
+    await expect(racingAuth(email).login(email, PASSWORD)).rejects.toMatchObject(expired);
+  });
+
+  it('gives no session to an old refresh token', async () => {
+    const { email, refreshToken } = await verifiedAccount();
+    await expect(racingAuth(email).refresh(refreshToken)).rejects.toMatchObject(expired);
+  });
+
+  it('gives no session to an old access token on the email verification', async () => {
+    const { email, accessToken } = await verifiedAccount();
+    const claims = (await tokens().verify(accessToken, 'access'))!;
+    await expect(racingAuth(email).verifyEmail(claims, '000000')).rejects.toMatchObject(expired);
+  });
+
+  it('neither saves the profile nor gives a session to a request that was waiting for the reset', async () => {
+    const { email, accessToken } = await verifiedAccount();
+    const client = await ctx.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT 1 FROM app_user WHERE email = $1 FOR UPDATE', [email]);
+      const pending = request(ctx.app)
+        .put('/me/profile')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ ...validProfile, nationalId: 'V-19000003' })
+        .then((res) => res);
+      await vi.waitFor(async () => {
+        const { rows } = await ctx.pool.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        expect(rows).toHaveLength(1);
+      }, 5000);
+      await client.query('UPDATE app_user SET password_hash = $2 WHERE email = $1', [
+        email,
+        await hashPassword(NEW_PASSWORD),
+      ]);
+      await client.query('COMMIT');
+      const res = await pending;
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('SESSION_EXPIRED');
+    } finally {
+      client.release();
+    }
+    const { rows } = await ctx.pool.query('SELECT national_id FROM app_user WHERE email = $1', [email]);
+    expect(rows[0].national_id).toBeNull();
   });
 });
 

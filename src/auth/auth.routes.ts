@@ -3,6 +3,7 @@ import { ApiError } from '../http/errors.js';
 import type { AuthLimiters } from '../http/rate-limit.js';
 import type { AuthService } from './auth.service.js';
 import type { PasswordResetService } from './password-reset.js';
+import type { TokenClaims } from './tokens.js';
 import {
   forgotPasswordSchema,
   loginSchema,
@@ -17,6 +18,8 @@ import {
 declare module 'express-serve-static-core' {
   interface Request {
     userId?: number;
+    /** Claims of the access token, for the routes that answer with a new session. */
+    claims?: TokenClaims;
   }
 }
 
@@ -28,7 +31,8 @@ export function requireAuth(auth: AuthService): RequestHandler {
     if (scheme !== 'Bearer' || !token) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Inicia sesión para continuar.');
     }
-    req.userId = await auth.authenticate(token);
+    req.claims = await auth.authenticate(token);
+    req.userId = req.claims.userId;
     next();
   };
 }
@@ -66,7 +70,7 @@ export function authRouter(auth: AuthService, resets: PasswordResetService, limi
 
   router.post('/auth/email/verify', signedIn, async (req, res) => {
     const { code } = parseBody(verifyEmailSchema, req.body);
-    res.json(await auth.verifyEmail(req.userId!, code));
+    res.json(await auth.verifyEmail(req.claims!, code));
   });
 
   router.post('/auth/email/resend', signedIn, async (req, res) => {
@@ -149,7 +153,7 @@ export function authRouter(auth: AuthService, resets: PasswordResetService, limi
 
   router.put('/me/profile', signedIn, async (req, res) => {
     const profile = parseBody(profileSchema, req.body);
-    res.json(await auth.updateProfile(req.userId!, profile));
+    res.json(await auth.updateProfile(req.claims!, profile));
   });
 
   return router;
