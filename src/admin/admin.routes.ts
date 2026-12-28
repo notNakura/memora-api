@@ -18,6 +18,7 @@ import { createMembersService } from './members.service.js';
 import { createModerationService } from './moderation.service.js';
 import { createRosterService } from './roster.service.js';
 import { areaNotFound, memberNotFound, parseRouteId } from './shared.js';
+import { studentStats } from './student-stats.js';
 
 const BASE = '/admin/institutions/:institutionId';
 
@@ -174,6 +175,9 @@ export function adminRouter({
   router.get(`${BASE}/members`, ...institutionAdmin, async (req, res) => {
     const filters = parseBody(membersQuery, req.query);
     res.json({ members: await members.list(req.scope!.institutionId, filters) });
+  });
+  router.get(`${BASE}/student-stats`, ...institutionAdmin, async (req, res) => {
+    res.json({ stats: await studentStats(pool, req.scope!.institutionId) });
   });
   router.get(`${BASE}/requests`, ...requestHandlers, async (req, res) => {
     res.json({ requests: await members.requests(req.scope!) });
