@@ -54,6 +54,8 @@ export async function createTestContext(
   const url = new URL(ADMIN_URL);
   url.pathname = `/${dbName}`;
   const pool = createPool(url.toString());
+  const closed: Promise<void>[] = [];
+  pool.on('connect', (client) => closed.push(new Promise((resolve) => client.once('end', resolve))));
   await pool.query(schema);
 
   const config: Config = {
@@ -78,10 +80,13 @@ export async function createTestContext(
     config,
     mail,
     async close() {
+      // pool.end() resolves before its connections are closed. Dropping the database without FORCE makes
+      // a connection left open by a test fail here instead of being cut.
       await pool.end();
+      await Promise.all(closed);
       const cleanup = new pg.Client({ connectionString: ADMIN_URL });
       await cleanup.connect();
-      await cleanup.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      await cleanup.query(`DROP DATABASE IF EXISTS ${dbName}`);
       await cleanup.end();
     },
   };

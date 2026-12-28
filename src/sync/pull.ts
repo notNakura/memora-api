@@ -10,6 +10,7 @@
 //     change in place, so a created-at filter would miss suspensions and removals.
 // Never sent: email_code, audit_log, app_user.password_hash, other people's private rows.
 import type { Pool, PoolClient } from 'pg';
+import { rollback } from '../db.js';
 import { publicName, VISIBLE_DECKS } from '../decks/visibility.js';
 
 /** What the phone keeps, on top of what the caller can see. */
@@ -115,7 +116,7 @@ export async function pullChanges(pool: Pool, userId: number, since: string | nu
     await client.query('COMMIT');
     return { cursor: rows[0].cursor, tables };
   } catch (err) {
-    await client.query('ROLLBACK');
+    await rollback(client);
     throw err;
   } finally {
     client.release();

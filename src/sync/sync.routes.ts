@@ -16,7 +16,14 @@ const pullSchema = z.object({
 });
 
 const pushSchema = z.object({
-  device: z.string().trim().min(1).max(60).optional(),
+  device: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    // PostgreSQL cannot store the null character.
+    .refine((v) => !v.includes('\0'), 'El nombre del dispositivo no es válido.')
+    .optional(),
   changes: z
     .array(
       z.object({

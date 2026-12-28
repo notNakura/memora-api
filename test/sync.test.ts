@@ -158,6 +158,15 @@ describe('POST /sync/push', () => {
     await ctx.close();
   });
 
+  it('rejects a null character in the device name', async () => {
+    const res = await request(ctx.app)
+      .post('/sync/push')
+      .set('Authorization', `Bearer ${luis}`)
+      .send({ device: 'Android\0', changes: [] });
+    expect(res.status).toBe(400);
+    expect(res.body.error.fields.device).toBe('El nombre del dispositivo no es válido.');
+  });
+
   const review = (reviewId: string, occurredAt: string) => ({
     id: 1,
     table: 'review_log',
