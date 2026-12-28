@@ -5,6 +5,7 @@ import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import type { InstitutionScope } from '../scoping/index.js';
+import { visibilityChanged } from './endorsements.js';
 import { type CardInput, cardError, type DeckPatch, type NewDeck } from './validation.js';
 import { VISIBLE_DECKS } from './visibility.js';
 
@@ -196,6 +197,18 @@ async function deactivateCards(client: PoolClient, { userId, scope }: Actor, dec
   }
 }
 
+/** Its students would lose it. Archived sections do not count: nobody can remove their assignments any more. */
+async function assertNotAssigned(client: PoolClient, deckId: number) {
+  const { rowCount } = await client.query(
+    'SELECT 1 FROM deck_assignment JOIN section s USING (section_id) WHERE deck_id = $1 AND NOT s.is_archived LIMIT 1',
+    [deckId],
+  );
+  if (rowCount) {
+    const message = 'Este mazo está asignado a una sección: no puede quedar privado hasta que el profesor quite la asignación.';
+    throw new ApiError(409, 'DECK_ASSIGNED', message);
+  }
+}
+
 /** Copies the active cards in order, with their options and the new author's "Nueva" state. */
 async function copyCards(client: PoolClient, authorId: number, fromDeckId: number, toDeckId: number) {
   await client.query(
@@ -284,6 +297,7 @@ export function createDecksService(pool: Pool) {
           [actor.userId, input.subjectId, input.clientId, input.name, input.description ?? null, input.visibility],
         );
         await insertCards(client, actor.userId, rows[0].deck_id, input.cards);
+        await visibilityChanged(client, rows[0].deck_id, null, input.visibility);
         return rows[0].deck_id;
       }),
 
@@ -318,15 +332,18 @@ export function createDecksService(pool: Pool) {
       withTransaction(pool, async (client) => {
         const deck = await lockOwnDeck(client, actor, deckId);
         await assertUnits(client, deck.subjectId, patch.cards);
+        if (patch.visibility === 'private') await assertNotAssigned(client, deckId);
+        const visibility = patch.visibility ?? deck.visibility;
         await client.query(
           `UPDATE deck SET name = $2, description = $3, visibility = $4, updated_at = LOCALTIMESTAMP WHERE deck_id = $1`,
           [
             deckId,
             patch.name ?? deck.name,
             patch.description === undefined ? deck.description : patch.description,
-            patch.visibility ?? deck.visibility,
+            visibility,
           ],
         );
+        await visibilityChanged(client, deckId, deck.visibility, visibility);
         await updateCards(client, deck, patch.cards);
         await insertCards(client, actor.userId, deckId, patch.cards.filter((c) => c.cardId === undefined));
         if (patch.deletedCardIds.length) await deactivateCards(client, actor, deckId, patch.deletedCardIds);

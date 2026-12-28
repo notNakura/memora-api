@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { deleteStaleUnverifiedAccounts } from './auth/cleanup.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db.js';
+import { requestEndorsements } from './decks/endorsements.js';
 
 const config = loadConfig();
 const pool = createPool(config.databaseUrl);
@@ -15,5 +16,14 @@ const cleanUp = () =>
   deleteStaleUnverifiedAccounts(pool, new Date())
     .then((count) => count > 0 && console.log(`Deleted ${count} unverified accounts older than 7 days.`))
     .catch((err) => console.error('Unverified account cleanup failed:', err));
-void cleanUp();
-setInterval(cleanUp, 24 * 60 * 60 * 1000).unref();
+// At start and once a day: endorsement requests of decks shared before that rule or before joining the section.
+const requestMissing = () =>
+  requestEndorsements(pool)
+    .then((count) => count > 0 && console.log(`Created ${count} missing endorsement requests.`))
+    .catch((err) => console.error('Endorsement requests failed:', err));
+const daily = () => {
+  void cleanUp();
+  void requestMissing();
+};
+daily();
+setInterval(daily, 24 * 60 * 60 * 1000).unref();

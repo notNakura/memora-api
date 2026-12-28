@@ -40,6 +40,10 @@ my_attempt AS (
 )
 `;
 
+/** The caller is the author of the deck or the teacher of the section of the deck_endorsement row `t`. */
+const ENDORSEMENT_PARTY = `(EXISTS (SELECT 1 FROM deck d WHERE d.deck_id = t.deck_id AND d.author_id = $1)
+                 OR EXISTS (SELECT 1 FROM section s WHERE s.section_id = t.section_id AND s.teacher_id = $1))`;
+
 /** Table name -> WHERE clause over alias `t`, evaluated inside SCOPE with $1 = caller. */
 const FULL_TABLES: Record<string, string> = {
   app_user: `t.user_id = $1`,
@@ -59,7 +63,9 @@ const FULL_TABLES: Record<string, string> = {
   deck: `t.deck_id IN (SELECT deck_id FROM all_deck)`,
   card: `t.deck_id IN (SELECT deck_id FROM all_deck)`,
   card_option: `t.card_id IN (SELECT card_id FROM card WHERE deck_id IN (SELECT deck_id FROM all_deck))`,
-  deck_endorsement: `t.section_id IN (SELECT section_id FROM my_section)`,
+  // The section only learns about endorsed decks; what is pending or rejected stays between the author and the teacher.
+  deck_endorsement: `t.section_id IN (SELECT section_id FROM my_section) AND t.deck_id IN (SELECT deck_id FROM visible_deck)
+                 AND (t.status = 'approved' OR ${ENDORSEMENT_PARTY})`,
   deck_assignment: `t.section_id IN (SELECT section_id FROM my_section)`,
   deck_subscription: `t.student_id = $1 AND t.deck_id IN (SELECT deck_id FROM inst_deck)`,
   assessment: `t.assessment_id IN (SELECT assessment_id FROM my_assessment)`,
@@ -77,9 +83,10 @@ const FULL_TABLES: Record<string, string> = {
 /** Never leave the server, whatever the query returns. */
 const PRIVATE_COLUMNS: Record<string, string[]> = { app_user: ['password_hash'], deck: ['client_id'] };
 
-/** Fields that are not columns of the table: the phone has no app_user row of the authors to read the name from. */
+/** Fields added or replaced: the phone has no app_user row to read the author's name from; a comment is for its author. */
 const COMPUTED: Record<string, string> = {
   deck: `jsonb_build_object('author_name', (SELECT ${publicName('u')} FROM app_user u WHERE u.user_id = t.author_id))`,
+  deck_endorsement: `jsonb_build_object('comment', CASE WHEN ${ENDORSEMENT_PARTY} THEN t.comment END)`,
 };
 
 export type PullResult = { cursor: string; tables: Record<string, Record<string, unknown>[]> };

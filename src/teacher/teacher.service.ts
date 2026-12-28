@@ -8,6 +8,7 @@ import { randomInt } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
+import { VISIBLE_DECKS } from '../decks/visibility.js';
 import { ApiError } from '../http/errors.js';
 import { CODE_ALPHABET, sectionFull } from '../institutions/join-codes.js';
 import { membershipStatus, upsertMembership } from '../institutions/memberships.js';
@@ -118,7 +119,7 @@ const toHeader = (r: HeaderRow): SectionHeader => ({
  * The section must be a non-archived section of the active institution taught by the caller. Anything
  * else is 404 SECTION_NOT_FOUND, so a teacher cannot probe other sections. `lock` serializes writes.
  */
-async function teacherSection(db: Db, institutionId: number, teacherId: number, sectionId: number, lock = false) {
+export async function teacherSection(db: Db, institutionId: number, teacherId: number, sectionId: number, lock = false) {
   const { rows } = await db.query<HeaderRow>(
     `${HEADER_SQL}
       WHERE s.section_id = $1 AND s.teacher_id = $2 AND t.institution_id = $3 AND NOT s.is_archived
@@ -219,7 +220,7 @@ const generateSectionCode = () => Array.from({ length: 6 }, () => CODE_ALPHABET[
 
 export type JoinSettingsPatch = { joinMode?: JoinMode; capacity?: number | null; codeExpiresOn?: string | null };
 
-type Actor = { userId: number; institutionId: number };
+export type Actor = { userId: number; institutionId: number };
 
 export function createTeacherService(pool: Pool) {
   /** The person must have an active enrollment in the section (RNF-12). */
@@ -371,9 +372,10 @@ export function createTeacherService(pool: Pool) {
         [actor.userId, actor.institutionId],
       );
       const { rows: endorsements } = await pool.query<{ section_id: number; n: number }>(
-        `SELECT section_id, COUNT(*)::int AS n FROM deck_endorsement
-          WHERE status = 'pending' AND section_id = ANY($1::int[]) GROUP BY section_id`,
-        [rows.map((r) => r.section_id)],
+        `${VISIBLE_DECKS} SELECT section_id, COUNT(*)::int AS n FROM deck_endorsement
+          WHERE status = 'pending' AND section_id = ANY($2::int[]) AND deck_id IN (SELECT deck_id FROM visible_deck)
+          GROUP BY section_id`,
+        [actor.userId, rows.map((r) => r.section_id)],
       );
       return Promise.all(
         rows.map(async (r) => {

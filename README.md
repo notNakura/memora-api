@@ -19,6 +19,7 @@ con zod y pruebas con Vitest y Supertest.
 - Gestión académica (lapsos, materias, unidades y secciones) y panel del profesor.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
+- Aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
   `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
