@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { reviewedCard } from '../decks/asked-cards.js';
 import { type CardMemory, LEECH_LAPSES, targetRetention } from './fsrs.js';
+import { localDay } from './local-day.js';
 import { SCOPE } from './pull.js';
 import { applyLogged, type LoggedReview, memoryBefore, replay, sameProgress } from './replay.js';
 
@@ -47,9 +48,6 @@ export async function storeStateWithoutHistory(
   );
   return rowCount ? 'applied' : 'conflict';
 }
-
-/** Calendar day where the students live (UTC−4 all year): the phone counts the days to the exam with its own. */
-const localDay = (at: Date) => new Date(at.getTime() - 4 * 3_600_000).toISOString().slice(0, 10);
 
 type StateRow = {
   card_id: number;
