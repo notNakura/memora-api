@@ -53,6 +53,13 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   app.set('trust proxy', deps.trustProxy ?? config.trustProxy ?? 0);
   // Native apps send no Origin header; browsers (Expo web) are limited to the configured origins.
   app.use(cors({ origin: config.corsOrigins }));
+  // The answers carry ID numbers, grades and tokens: neither the phone nor a proxy keeps a copy. Without a cache the
+  // ETag is only work.
+  app.disable('etag');
+  app.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
   // These routers read their own larger bodies, once the session is checked (http/large-json.ts).
   app.use(syncRouter(auth, pool));
   app.use(decksRouter({ auth, pool }));
