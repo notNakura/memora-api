@@ -21,6 +21,7 @@ con zod y pruebas con Vitest y Supertest.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
 - Aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
+  Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
   `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
 
