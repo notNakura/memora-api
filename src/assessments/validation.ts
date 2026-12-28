@@ -70,6 +70,17 @@ export const updateAssessmentSchema = z
   .refine((v) => Object.values(v).some((x) => x !== undefined), 'No hay cambios que guardar.');
 
 export const reopenSchema = z.object({ closesAt: moment });
+/** What is left out stays as it was granted before. */
+export const exceptionSchema = z.object({
+  extraTimeSec: integer('El tiempo extra debe estar entre 0 y 36000 segundos (10 horas).', 0, 36_000).optional(),
+  newClosesAt: moment.optional(),
+  reason: z
+    .string('Escribe la justificación.')
+    .trim()
+    .min(1, 'Escribe la justificación.')
+    .max(200, 'La justificación no puede tener más de 200 caracteres.')
+    .refine(storable, NOT_STORABLE),
+});
 export const listQuery = z.object({ sectionId: id('La sección no es válida.').optional() });
 
 const idList = (message: string) =>
@@ -92,4 +103,5 @@ export const promptSchema = z.object({
 });
 
 export type NewAssessment = z.output<typeof createAssessmentSchema>;
+export type ExceptionInput = z.output<typeof exceptionSchema>;
 export type AssessmentPatch = z.output<typeof updateAssessmentSchema>;

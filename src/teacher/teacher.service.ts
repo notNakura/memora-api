@@ -222,16 +222,16 @@ export type JoinSettingsPatch = { joinMode?: JoinMode; capacity?: number | null;
 
 export type Actor = { userId: number; institutionId: number };
 
-export function createTeacherService(pool: Pool) {
-  /** The person must have an active enrollment in the section (RNF-12). */
-  async function assertActiveStudent(db: Db, sectionId: number, studentId: number) {
-    const { rowCount } = await db.query(
-      `SELECT 1 FROM enrollment WHERE section_id = $1 AND student_id = $2 AND status = 'active'`,
-      [sectionId, studentId],
-    );
-    if (!rowCount) throw studentNotFound();
-  }
+/** The person must have an active enrollment in the section (RNF-12). */
+export async function assertActiveStudent(db: Db, sectionId: number, studentId: number) {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM enrollment WHERE section_id = $1 AND student_id = $2 AND status = 'active'`,
+    [sectionId, studentId],
+  );
+  if (!rowCount) throw studentNotFound();
+}
 
+export function createTeacherService(pool: Pool) {
   /** Removed or rejected in any role of the institution: removed wins over rejected; null when neither. */
   async function adminDecision(db: Db, institutionId: number, userId: number) {
     const { rows } = await db.query<{ status: 'removed' | 'rejected' }>(

@@ -1,4 +1,4 @@
-// Assessment routes of the teacher (screens 30 and 31, CU-12, CU-25). The active institution travels in the path and the
+// Assessment routes of the teacher (screens 28, 30 and 31, CU-12, CU-25). The active institution travels in the path and the
 // service checks "teacher of this section".
 import { type Request, Router } from 'express';
 import type { Pool } from 'pg';
@@ -8,11 +8,13 @@ import type { AuthService } from '../auth/auth.service.js';
 import { parseBody } from '../auth/validation.js';
 import { createScoping } from '../scoping/index.js';
 import { createAssessmentsService } from './assessments.service.js';
+import { createExceptionsService } from './exceptions.service.js';
 import { createLifecycleService } from './lifecycle.service.js';
 import { createQuestionsService } from './questions.service.js';
 import {
   addQuestionsSchema,
   createAssessmentSchema,
+  exceptionSchema,
   id,
   listQuery,
   orderSchema,
@@ -26,6 +28,7 @@ const ONE = `${PATH}/:assessmentId`;
 
 const params = z.object({ assessmentId: id('La evaluación no es válida.') });
 const questionParams = params.extend({ questionId: id('La pregunta no es válida.') });
+const studentParams = params.extend({ studentId: id('El estudiante no es válido.') });
 const actorOf = (req: Request) => ({ userId: req.userId!, institutionId: req.scope!.institutionId });
 const idOf = (req: Request) => parseBody(params, req.params).assessmentId;
 
@@ -36,6 +39,7 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
   const assessments = createAssessmentsService(pool);
   const lifecycle = createLifecycleService(pool);
   const questions = createQuestionsService(pool);
+  const exceptions = createExceptionsService(pool);
   router.use(
     PATH,
     requireAuth(auth),
@@ -77,6 +81,16 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
   router.post(`${ONE}/reopen`, async (req, res) => {
     const { closesAt } = parseBody(reopenSchema, req.body);
     res.json({ assessment: await lifecycle.reopen(actorOf(req), idOf(req), closesAt) });
+  });
+
+  router.get(`${ONE}/exceptions`, async (req, res) => {
+    res.json({ exceptions: await exceptions.list(actorOf(req), idOf(req)) });
+  });
+
+  router.put(`${ONE}/exceptions/:studentId`, async (req, res) => {
+    const { assessmentId, studentId } = parseBody(studentParams, req.params);
+    const input = parseBody(exceptionSchema, req.body);
+    res.json({ exception: await exceptions.grant(actorOf(req), assessmentId, studentId, input) });
   });
 
   router.get(`${ONE}/available-cards`, async (req, res) => {
