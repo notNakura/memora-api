@@ -125,3 +125,30 @@ it('keeps who presented it and left the section, but not who left without presen
   expect(body.students).toMatchObject([{ studentId: CARLA, isEnrolled: false, countingAttempt: 1 }]);
   expect(body.summary).toMatchObject({ studentCount: 1, submittedCount: 1 });
 });
+
+it('of an archived section only the grades can be read, and it is listed apart', async () => {
+  const exam = await phone.publish(deck.deckId);
+  const path = `${ASSESSMENTS}/${exam.assessmentId}`;
+  const listed = async (query = '') =>
+    (await t.send('get', `${ASSESSMENTS}${query}`, t.maria)).body.assessments.map((a: Row) => a.assessmentId).includes(exam.assessmentId);
+  expect([await listed(), await listed('?archived=true')]).toEqual([true, false]);
+  await t.query('UPDATE section SET is_archived = TRUE WHERE section_id = 1');
+  try {
+    expect([await listed(), await listed('?archived=true'), await listed('?archived=true&sectionId=1')]).toEqual([false, true, true]);
+    const { status, body } = await get(exam.assessmentId);
+    expect([status, body.assessment.isSectionArchived]).toEqual([200, true]);
+    expect((await get(exam.assessmentId, 'grades.csv')).status).toBe(200);
+    expect((await get(exam.assessmentId, 'grades', t.colleague)).status).toBe(404);
+    expect((await t.send('get', `${ASSESSMENTS}?archived=true`, t.colleague)).body.assessments).toEqual([]);
+    const writes = [
+      t.send('patch', path, t.maria, { title: 'Otro' }),
+      t.send('post', `${path}/close`, t.maria),
+      t.send('post', `${path}/reopen`, t.maria, { closesAt: inHours(90) }),
+      t.send('put', `${path}/exceptions/${CARLA}`, t.maria, { extraTimeSec: 60, reason: 'Reposo' }),
+      t.send('delete', path, t.maria),
+    ];
+    expect((await Promise.all(writes)).map((r) => r.status)).toEqual([404, 404, 404, 404, 404]);
+  } finally {
+    await t.query('UPDATE section SET is_archived = FALSE WHERE section_id = 1');
+  }
+});

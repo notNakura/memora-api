@@ -50,8 +50,8 @@ export function assessmentsRouter({ auth, pool }: { auth: AuthService; pool: Poo
   );
 
   router.get(PATH, async (req, res) => {
-    const { sectionId } = parseBody(listQuery, req.query);
-    res.json({ assessments: await assessments.list(actorOf(req), sectionId) });
+    const { sectionId, archived } = parseBody(listQuery, req.query);
+    res.json({ assessments: await assessments.list(actorOf(req), sectionId, archived === 'true') });
   });
 
   router.post(PATH, async (req, res) => {

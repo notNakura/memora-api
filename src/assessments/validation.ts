@@ -81,7 +81,10 @@ export const exceptionSchema = z.object({
     .max(200, 'La justificación no puede tener más de 200 caracteres.')
     .refine(storable, NOT_STORABLE),
 });
-export const listQuery = z.object({ sectionId: id('La sección no es válida.').optional() });
+export const listQuery = z.object({
+  sectionId: id('La sección no es válida.').optional(),
+  archived: z.enum(['true', 'false'], 'Elige las secciones actuales o las archivadas.').optional(),
+});
 
 const idList = (message: string) =>
   z

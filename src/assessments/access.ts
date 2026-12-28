@@ -12,6 +12,8 @@ export type AssessmentSummary = {
   assessmentId: number;
   sectionId: number;
   sectionName: string;
+  /** Then its assessments can only be read. */
+  isSectionArchived: boolean;
   subjectName: string;
   deckId: number;
   deckName: string;
@@ -56,9 +58,10 @@ export type Assessment = AssessmentSummary & { questions: Question[] };
 /** The database stores UTC without a zone. */
 export const UTC_NOW = `(now() AT TIME ZONE 'UTC')`;
 
-/** $1 = teacher, $2 = active institution. Assessments of the teacher's current sections, as in the teacher panel. */
+/** $1 = teacher, $2 = active institution. Assessments of all the sections of the teacher, the archived ones included. */
 export const SUMMARY = `
-  SELECT a.assessment_id AS "assessmentId", a.section_id AS "sectionId", s.name AS "sectionName", su.name AS "subjectName",
+  SELECT a.assessment_id AS "assessmentId", a.section_id AS "sectionId", s.name AS "sectionName", s.is_archived AS "isSectionArchived",
+         su.name AS "subjectName",
          a.deck_id AS "deckId", d.name AS "deckName", a.title, a.status,
          CASE WHEN a.status = 'draft' THEN 'draft'
               WHEN a.status = 'closed' OR a.closes_at <= ${UTC_NOW} THEN 'closed'
@@ -74,20 +77,23 @@ export const SUMMARY = `
                                       AND x.finished_at IS NOT NULL)) AS "submittedCount",
          EXISTS (SELECT 1 FROM attempt x WHERE x.assessment_id = a.assessment_id) AS "hasAttempts"
     FROM assessment a
-    JOIN section s ON s.section_id = a.section_id AND s.teacher_id = $1 AND NOT s.is_archived
+    JOIN section s ON s.section_id = a.section_id AND s.teacher_id = $1
     JOIN academic_term t ON t.term_id = s.term_id AND t.institution_id = $2
     JOIN subject su ON su.subject_id = s.subject_id
     JOIN deck d ON d.deck_id = a.deck_id
    WHERE a.type = 'teacher'`;
 
-/** Anything out of the teacher's reach is a 404, so nobody can probe other sections. */
-export async function findAssessment(db: Db, actor: Actor, assessmentId: number): Promise<AssessmentSummary> {
+/**
+ * Anything out of the teacher's reach is a 404, so nobody can probe other sections. An archived section is out of it, as
+ * in the teacher panel, except to consult its grades.
+ */
+export async function findAssessment(db: Db, actor: Actor, assessmentId: number, { archived = false } = {}): Promise<AssessmentSummary> {
   const { rows } = await db.query<AssessmentSummary>(`${SUMMARY} AND a.assessment_id = $3`, [
     actor.userId,
     actor.institutionId,
     assessmentId,
   ]);
-  if (!rows[0]) throw new ApiError(404, 'ASSESSMENT_NOT_FOUND', 'No encontramos esta evaluación.');
+  if (!rows[0] || (rows[0].isSectionArchived && !archived)) throw new ApiError(404, 'ASSESSMENT_NOT_FOUND', 'No encontramos esta evaluación.');
   return rows[0];
 }
 

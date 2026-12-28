@@ -27,7 +27,7 @@ describe('POST /institutions/:institutionId/assessments', () => {
     expect(res.body.adjusted).toBeNull();
     const { questions, ...summary } = res.body.assessment;
     expect(summary).toEqual({
-      ...{ assessmentId: expect.any(Number), sectionId: 1, sectionName: 'Sección 1', subjectName: 'Sistemas de Información III' },
+      ...{ assessmentId: expect.any(Number), sectionId: 1, isSectionArchived: false, sectionName: 'Sección 1', subjectName: 'Sistemas de Información III' },
       ...{ deckId: deck.deckId, deckName: 'Repaso general', status: 'draft', phase: 'draft', ...form },
       ...{ opensAt: stored(opensAt), closesAt: stored(closesAt), questionCount: 6 },
       ...{ studentCount: 2, submittedCount: 0, hasAttempts: false },
