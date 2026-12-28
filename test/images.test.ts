@@ -198,6 +198,34 @@ describe('the cleanup', () => {
     expect(await moderate('restore')).toBe(404);
   });
 
+  it('shows the image of a reported card to the administrator of its institution until it is settled', async () => {
+    const { cardId, imageId } = await deckWithImage(t.carla);
+    const admin = await t.tokenOf(1);
+    const list = async () => (await t.send('get', '/admin/institutions/1/moderation', admin)).body.cards.find((c: Row) => c.cardId === cardId);
+    const moderate = async (action: string) =>
+      expect((await t.send('post', `/admin/institutions/1/moderation/cards/${cardId}/${action}`, admin)).status).toBe(200);
+    const zone = { x: 0, y: 0, width: 0.5, height: 0.5, text: 'Caracas' };
+    await t.query('UPDATE card SET image_zones = $2 WHERE card_id = $1', [cardId, JSON.stringify([zone])]);
+    expect(await statusOf(imageId, admin)).toBe(404);
+
+    await t.query(`INSERT INTO error_report (card_id, reporter_id, reason) VALUES ($1, 3, 'wrong_answer')`, [cardId]);
+    expect(await statusOf(imageId, admin)).toBe(404); // that one is for its author
+    await t.query(`INSERT INTO error_report (card_id, reporter_id, reason) VALUES ($1, 3, 'inappropriate')`, [cardId]);
+    expect(await list()).toMatchObject({ type: 'image_occlusion', imageId, zones: [zone], isHidden: false });
+    expect(await statusOf(imageId, admin)).toBe(200);
+    // Neither an administrator of another institution, nor one who no longer is.
+    const other = await t.tokenOf(8);
+    await t.query(`INSERT INTO membership (user_id, institution_id, role) VALUES (8, 2, 'institution_admin')`);
+    expect(await statusOf(imageId, other)).toBe(404);
+    await t.query(`INSERT INTO membership (user_id, institution_id, role, status) VALUES (8, 1, 'institution_admin', 'removed')`);
+    expect(await statusOf(imageId, other)).toBe(404);
+
+    await moderate('hide'); // it can still be restored
+    expect([await list(), await statusOf(imageId, admin)]).toMatchObject([{ isHidden: true, imageId }, 200]);
+    await moderate('restore');
+    expect([await list(), await statusOf(imageId, admin)]).toEqual([undefined, 404]);
+  });
+
   it('neither deletes an image that is being used nor lets a card use a deleted one', async () => {
     const [used, unused] = [await newImage(t.luis), await newImage(t.luis)];
     const { cardId } = await deckWithImage(t.luis, 'private');

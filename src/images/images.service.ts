@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { MODERATED_BY_CALLER } from '../admin/moderation.service.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import { SCOPE } from '../sync/pull.js';
@@ -49,10 +50,10 @@ export function createImagesService(pool: Pool) {
       return { created, image: { imageId: image_id, ...image, byteSize: data.length } };
     },
 
-    /** Who uploaded it sees it until a card uses it; from then on it follows the decks. */
+    /** Who uploaded it sees it until a card uses it; from then on it follows the decks. Also who moderates the card. */
     async download(userId: number, imageId: string): Promise<{ mimeType: string; data: Buffer }> {
       const { rows } = await pool.query<{ mimeType: string; data: Buffer }>(
-        `${SCOPE} SELECT i.mime_type AS "mimeType", i.data FROM card_image i WHERE i.image_id = $2 AND (${SHOWN_TO_CALLER}
+        `${SCOPE} SELECT i.mime_type AS "mimeType", i.data FROM card_image i WHERE i.image_id = $2 AND (${SHOWN_TO_CALLER} OR ${MODERATED_BY_CALLER}
            OR (i.owner_id = $1 AND NOT EXISTS (SELECT 1 FROM card c WHERE c.image_id = i.image_id)))`,
         [userId, imageId],
       );

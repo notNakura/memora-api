@@ -1,6 +1,6 @@
 import { createTransport } from 'nodemailer';
 import { CODE_TTL_MINUTES } from './email-codes.js';
-import type { MailConfig } from './mail-config.js';
+import { isProduction, type MailConfig } from './mail-config.js';
 
 /** Port for the emails Memora sends. Tests inject a fake that captures the codes. */
 export interface Mailer {
@@ -13,7 +13,7 @@ export interface Mailer {
 export class ConsoleMailer implements Mailer {
   constructor() {
     // loadConfig already refuses to start; this covers an app created without it.
-    if (process.env.NODE_ENV === 'production') throw new Error('The console mailer is not allowed in production.');
+    if (isProduction(process.env)) throw new Error('The console mailer is not allowed in production.');
   }
 
   async sendVerificationCode(email: string, code: string): Promise<void> {

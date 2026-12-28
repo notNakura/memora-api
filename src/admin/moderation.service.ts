@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { isAskedCopy } from '../decks/asked-cards.js';
+import type { Zone } from '../decks/validation.js';
 import { ApiError } from '../http/errors.js';
 import { closeCardReports } from '../reports/notices.js';
 import type { InstitutionScope } from '../scoping/index.js';
@@ -26,7 +27,11 @@ export type ReportedCard = {
   cardId: number;
   deckId: number;
   deckName: string;
+  type: string;
   front: string;
+  /** Image cards only, at GET /images/:imageId. */
+  imageId: string | null;
+  zones: Zone[];
   reportCount: number;
   isHidden: boolean;
 };
@@ -52,6 +57,16 @@ const cardNotFound = () => new ApiError(404, 'CARD_NOT_FOUND', 'No encontramos e
 
 /** Decks of the institution: deck -> subject -> area -> institution. */
 const DECK_IN_INSTITUTION = `JOIN subject su ON su.subject_id = d.subject_id JOIN area ar ON ar.area_id = su.area_id`;
+
+/** SQL condition over card `c` and deck `d`: the card is in the moderation list, reported or hidden after a report. */
+const IN_MODERATION = `NOT d.is_deleted AND d.visibility <> 'private' AND NOT ${isAskedCopy('c')}
+  AND EXISTS (SELECT 1 FROM error_report r WHERE r.card_id = c.card_id AND r.reason = 'inappropriate'
+                AND (r.status = 'open' OR NOT c.is_active))`;
+
+/** SQL condition over the card_image alias `i`: a card with it waits for the decision of the caller ($1), who sees what they judge. */
+export const MODERATED_BY_CALLER = `EXISTS (SELECT 1 FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
+    JOIN membership m ON m.institution_id = ar.institution_id
+  WHERE c.image_id = i.image_id AND m.user_id = $1 AND m.role = 'institution_admin' AND m.status = 'active' AND ${IN_MODERATION})`;
 
 const parseJson = (text: string | null) => {
   if (text === null) return null;
@@ -179,17 +194,19 @@ export function createModerationService(pool: Pool) {
         card_id: number;
         deck_id: number;
         deck_name: string;
+        type: string;
         front: string;
+        image_id: string | null;
+        zones: Zone[];
         reports: number;
         is_active: boolean;
       }>(
-        `SELECT c.card_id, c.deck_id, d.name AS deck_name, c.front, c.is_active,
+        `SELECT c.card_id, c.deck_id, d.name AS deck_name, c.type, c.front, c.is_active,
+                c.image_id, COALESCE(c.image_zones, '[]') AS zones,
                 (SELECT count(*)::int FROM error_report r
                   WHERE r.card_id = c.card_id AND r.status = 'open' AND r.reason = 'inappropriate') AS reports
            FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
-          WHERE ar.institution_id = $1 AND NOT d.is_deleted AND d.visibility <> 'private' AND NOT ${isAskedCopy('c')}
-            AND EXISTS (SELECT 1 FROM error_report r WHERE r.card_id = c.card_id AND r.reason = 'inappropriate'
-                          AND (r.status = 'open' OR NOT c.is_active))
+          WHERE ar.institution_id = $1 AND ${IN_MODERATION}
           ORDER BY NOT c.is_active, reports DESC, c.card_id`,
         [institutionId],
       );
@@ -208,7 +225,10 @@ export function createModerationService(pool: Pool) {
           cardId: c.card_id,
           deckId: c.deck_id,
           deckName: c.deck_name,
+          type: c.type,
           front: c.front,
+          imageId: c.image_id,
+          zones: c.zones,
           reportCount: c.reports,
           isHidden: !c.is_active,
         })),

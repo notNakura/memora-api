@@ -13,12 +13,15 @@ export type MailConfig = {
 
 const NAMES = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURITY', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM'] as const;
 
+/** Capitals or spaces must not turn a published server into a development one, which writes the codes to the console. */
+export const isProduction = (env: NodeJS.ProcessEnv) => env.NODE_ENV?.trim().toLowerCase() === 'production';
+
 /**
  * null when nothing is configured: the codes go to the console, which production refuses. A half-filled
  * configuration is always an error. The messages name the variables and never show their values.
  */
 export function loadMailConfig(env: NodeJS.ProcessEnv): MailConfig | null {
-  const production = env.NODE_ENV === 'production';
+  const production = isProduction(env);
   const values = Object.fromEntries(NAMES.map((name) => [name, (env[name] ?? '').trim()])) as Record<
     (typeof NAMES)[number],
     string
