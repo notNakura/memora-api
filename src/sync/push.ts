@@ -4,7 +4,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
 import { VISIBLE_DECKS } from '../decks/visibility.js';
-import { recomputeCardState } from './card-state.js';
+import { type PushedCards, recomputeCardStates, storeStateWithoutHistory } from './card-state.js';
 import { SCOPE } from './pull.js';
 
 export const UPLOAD_TABLES = [
@@ -169,7 +169,11 @@ async function assertCardVisible(client: PoolClient, userId: number, cardId: unk
 
 type Outcome = { status: 'applied' | 'duplicate'; conflict?: true; serverId?: number };
 
-async function applyChange(client: PoolClient, change: Change, userId: number): Promise<Outcome> {
+/** What the replay needs to trust a review: its UUID, the card and an ISO date in UTC of this or the last century. */
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const REVIEW_DATE = /^(19|20)\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?Z?$/;
+
+async function applyChange(client: PoolClient, change: Change, userId: number, pushed: PushedCards): Promise<Outcome> {
   const { table, op } = change;
   const payload = { ...change.payload };
   if (DOWNLOAD_TABLES.has(table)) reject(REASONS.downloadOnly);
@@ -177,10 +181,20 @@ async function applyChange(client: PoolClient, change: Change, userId: number): 
   if (!(UPLOAD_TABLES as readonly string[]).includes(table)) reject(REASONS.unknownTable);
 
   switch (table) {
-    case 'review_log':
+    case 'review_log': {
       if (op !== 'insert') reject(REASONS.appendOnly);
       own(payload, 'student_id', userId);
-      return { status: await insertOnce(client, table, payload) };
+      if (!UUID.test(String(payload.review_id)) || !REVIEW_DATE.test(String(payload.occurred_at)) || !Number.isInteger(payload.card_id)) {
+        reject(REASONS.invalid);
+      }
+      const status = await insertOnce(client, table, payload);
+      if (status === 'applied' && payload.source !== 'practice') {
+        const cardId = payload.card_id as number;
+        const reviews = pushed.reviews.get(cardId) ?? new Set();
+        pushed.reviews.set(cardId, reviews.add(String(payload.review_id).toLowerCase()));
+      }
+      return { status };
+    }
 
     case 'challenge':
       own(payload, 'student_id', userId);
@@ -230,7 +244,10 @@ async function applyChange(client: PoolClient, change: Change, userId: number): 
     case 'card_state': {
       if (op === 'delete') reject(REASONS.notAllowed);
       own(payload, 'student_id', userId);
-      const outcome = await recomputeCardState(client, userId, Number(payload.card_id), payload);
+      if (!Number.isInteger(payload.card_id)) reject(REASONS.invalid);
+      const cardId = payload.card_id as number;
+      const outcome = await storeStateWithoutHistory(client, userId, cardId, payload);
+      if (outcome === 'logged') pushed.states.set(cardId, { changeId: change.id, payload });
       return outcome === 'conflict' ? { status: 'applied', conflict: true } : { status: 'applied' };
     }
 
@@ -306,10 +323,13 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
   return withTransaction(pool, async (client) => {
     const results: ChangeResult[] = [];
     let conflicts = 0;
+    const pushed: PushedCards = { reviews: new Map(), states: new Map() };
+    // One push at a time per student: two phones at once must not compute a card without each other's reviews.
+    await client.query('SELECT 1 FROM app_user WHERE user_id = $1 FOR NO KEY UPDATE', [userId]);
     for (const change of changes) {
       await client.query('SAVEPOINT change');
       try {
-        const outcome = await applyChange(client, change, userId);
+        const outcome = await applyChange(client, change, userId, pushed);
         await client.query('RELEASE SAVEPOINT change');
         if (outcome.conflict) conflicts += 1;
         results.push({ id: change.id, ...outcome });
@@ -320,6 +340,11 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
         else if (code && DATA_ERRORS[code]) results.push({ id: change.id, status: 'rejected', reason: DATA_ERRORS[code] });
         else throw err;
       }
+    }
+    for (const changeId of await recomputeCardStates(client, userId, pushed)) {
+      const result = results.find((r) => r.id === changeId && r.status === 'applied');
+      if (result) result.conflict = true;
+      conflicts += 1;
     }
     const rejected = results.some((r) => r.status === 'rejected');
     await client.query(

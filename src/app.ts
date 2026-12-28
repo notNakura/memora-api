@@ -52,6 +52,7 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   // Native apps send no Origin header; browsers (Expo web) are limited to the configured origins.
   app.use(cors({ origin: config.corsOrigins }));
   app.use(DECKS_PATH, express.json({ limit: '1mb' })); // a deck travels with all its cards
+  app.use('/sync/push', express.json({ limit: '1mb' })); // up to 500 changes per batch
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/health', (_req, res) => {

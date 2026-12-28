@@ -261,10 +261,10 @@ describe('POST /sync/push', () => {
     id: 30,
     table: 'card_state',
     op: 'update',
-    recordId: '3:2',
+    recordId: '3:3',
     payload: {
       student_id: 3,
-      card_id: 2,
+      card_id: 3,
       status: 'review',
       stability,
       difficulty: 5,
@@ -278,14 +278,15 @@ describe('POST /sync/push', () => {
   });
 
   // Dates after the seed reviews (stamped with the real clock) so the test does not depend on today.
-  it('keeps the card_state of the latest review: an older device state counts as a conflict', async () => {
+  // Card 3 has no reviews in review_log; with them card_state is computed from the log (test/card-state.test.ts).
+  it('without a review history keeps the newest card_state: an older device state counts as a conflict', async () => {
     const newer = await push(ctx, luis, [cardState('2099-01-02T10:00:00', 9.5)]);
     expect(newer.body).toMatchObject({ results: [{ id: 30, status: 'applied' }], conflicts: 0 });
 
     const older = await push(ctx, luis, [cardState('2099-01-01T08:00:00', 2.2)]);
     expect(older.body).toMatchObject({ results: [{ id: 30, status: 'applied', conflict: true }], conflicts: 1 });
 
-    const { rows } = await ctx.pool.query(`SELECT stability FROM card_state WHERE student_id = 3 AND card_id = 2`);
+    const { rows } = await ctx.pool.query(`SELECT stability FROM card_state WHERE student_id = 3 AND card_id = 3`);
     expect(Number(rows[0].stability)).toBe(9.5);
   });
 

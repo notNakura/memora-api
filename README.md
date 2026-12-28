@@ -20,6 +20,8 @@ con zod y pruebas con Vitest y Supertest.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
+  El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
+  `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
 
 Cada consulta se limita a la institución activa y al rol de quien la hace.
 
