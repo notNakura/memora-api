@@ -5,6 +5,7 @@ import { randomInt } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
+import { lockAssignedDecks, shareAssignedDecks } from '../decks/assignments.js';
 import { ApiError } from '../http/errors.js';
 import { CODE_ALPHABET } from '../institutions/join-codes.js';
 import type {
@@ -510,6 +511,7 @@ export function createAcademicService(pool: Pool) {
       unique(
         () =>
           withTransaction(pool, async (client) => {
+            if (input.isArchived === false) await lockAssignedDecks(client, sectionId);
             await client.query(`SELECT 1 FROM section WHERE section_id = $1 FOR UPDATE`, [sectionId]);
             const old = await sectionById(client, sectionId);
             await assertTeacher(client, input.teacherId, actor.institutionId);
@@ -555,6 +557,7 @@ export function createAcademicService(pool: Pool) {
               oldValue: old,
               newValue: section,
             });
+            if (action === 'section_restored') await shareAssignedDecks(client, actor, sectionId);
             return section;
           }),
         SECTION_CONFLICTS,

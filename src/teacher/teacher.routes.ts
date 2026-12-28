@@ -20,6 +20,13 @@ const sectionParams = z.object({ sectionId: id('La sección no es válida.') });
 const studentParams = sectionParams.extend({ studentId: id('El estudiante no es válido.') });
 const deckParams = sectionParams.extend({ deckId: id('El mazo no es válido.') });
 
+const cardsParams = deckParams.pick({ deckId: true });
+const BAD_LIMIT = 'Pide entre 1 y 100 tarjetas por página.';
+const cardsQuery = z.object({
+  after: id('La página no es válida.').optional(),
+  limit: z.coerce.number(BAD_LIMIT).int(BAD_LIMIT).min(1, BAD_LIMIT).max(100, BAD_LIMIT).default(50),
+});
+
 const isCalendarDate = (v: string) => {
   const parsed = new Date(`${v}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === v;
@@ -159,6 +166,12 @@ export function teacherRouter({
     const { sectionId, studentId } = parseBody(studentParams, req.params);
     const { unitId, reason } = parseBody(unlockBody, req.body);
     res.json({ unlock: await service.unlockUnit(actorOf(req), sectionId, studentId, unitId, reason) });
+  });
+
+  // What the teacher reads before endorsing or assigning a deck: all its cards, by pages.
+  router.get(at('/decks/:deckId/cards'), async (req, res) => {
+    const { deckId } = parseBody(cardsParams, req.params);
+    res.json(await decks.cards(actorOf(req), deckId, parseBody(cardsQuery, req.query)));
   });
 
   router.get(at('/sections/:sectionId/endorsements'), async (req, res) => {

@@ -27,7 +27,11 @@ export async function requestEndorsements(
   return rowCount ?? 0;
 }
 
-/** Call it in the transaction that saved the new visibility. `before` is null for a new deck. */
+/**
+ * Call it in the transaction that saved the new visibility. `before` is null for a new deck. A private deck loses its
+ * endorsement, since its author can change it out of sight: the teacher reads it again when it is shared. A rejection
+ * stays, with the comment that tells the author what to fix.
+ */
 export async function visibilityChanged(
   client: PoolClient,
   deckId: number,
@@ -36,6 +40,6 @@ export async function visibilityChanged(
 ) {
   if (after === 'section') await requestEndorsements(client, { deckId, reopen: before !== 'section' });
   if (after === 'private') {
-    await client.query(`DELETE FROM deck_endorsement WHERE deck_id = $1 AND status = 'pending'`, [deckId]);
+    await client.query(`DELETE FROM deck_endorsement WHERE deck_id = $1 AND status <> 'rejected'`, [deckId]);
   }
 }
