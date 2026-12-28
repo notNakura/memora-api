@@ -5,6 +5,16 @@ const OFFSET_HOURS = 4;
 /** YYYY-MM-DD. */
 export const localDay = (at: Date) => new Date(at.getTime() - OFFSET_HOURS * 3_600_000).toISOString().slice(0, 10);
 
+const MONTHS = 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre'.split(' ');
+/** "el 28 de diciembre a las 6:00 p. m.", for a text that is read later. */
+export function localMoment(at: Date) {
+  const local = new Date(at.getTime() - OFFSET_HOURS * 3_600_000);
+  const [hours, minutes] = [local.getUTCHours(), String(local.getUTCMinutes()).padStart(2, '0')];
+  const hour = hours % 12 || 12;
+  const time = `${hour === 1 ? 'a la' : 'a las'} ${hour}:${minutes} ${hours < 12 ? 'a. m.' : 'p. m.'}`;
+  return `el ${local.getUTCDate()} de ${MONTHS[local.getUTCMonth()]} ${time}`;
+}
+
 /** Days as whole numbers, to count between them. */
 export const dayNumber = (day: string) => Math.round(Date.parse(day) / 86_400_000);
 export const today = () => dayNumber(localDay(new Date()));

@@ -4,6 +4,7 @@ import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { completeDeckOptions } from '../decks/options.js';
 import { ApiError } from '../http/errors.js';
+import { notifyPublished } from '../notices/notices.js';
 import type { Actor } from '../teacher/teacher.service.js';
 import { type Assessment, findAssessment, loadAssessment, lockAssessment, lockAssignedDeck, UTC_NOW } from './access.js';
 import { deckNotAssigned, invalid, notDraft } from './assessments.service.js';
@@ -46,7 +47,7 @@ export function createLifecycleService(pool: Pool) {
   };
 
   return {
-    /** Without an opening date it opens now. */
+    /** Without an opening date it opens now. The students of the section are told. */
     publish: (actor: Actor, assessmentId: number): Promise<Assessment> =>
       withTransaction(pool, async (client) => {
         const { sectionId, deckId } = await findAssessment(client, actor, assessmentId);
@@ -60,7 +61,9 @@ export function createLifecycleService(pool: Pool) {
           throw new ApiError(409, 'ASSESSMENT_NOT_READY', 'Falta algo para publicar esta evaluación.', fields);
         }
         const set = `status = 'published', opens_at = COALESCE(opens_at, ${UTC_NOW})`;
-        return move(client, actor, before, 'assessment_published', set);
+        const after = await move(client, actor, before, 'assessment_published', set);
+        await notifyPublished(client, after);
+        return after;
       }),
 
     /**

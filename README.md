@@ -39,6 +39,8 @@ con zod y pruebas con Vitest y Supertest.
   profesor que lo tiene asignado (`GET /institutions/:id/reports`). Nunca dice quién reportó ni quién falla la tarjeta.
   El autor los cierra al corregir la tarjeta en su mazo o al descartarlos; los de contenido inapropiado los cierra el
   administrador en moderación. Quien reportó recibe un aviso con la respuesta, que cita la tarjeta solo si todavía puede verla.
+- Avisos de evaluación nueva, por cerrar (un día antes), nota publicada y aval de un mazo, para quien sigue en la sección. Los de
+  cierre se crean cuando la persona sincroniza, así que no necesitan ningún proceso programado.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
   Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
