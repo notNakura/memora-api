@@ -22,6 +22,7 @@ import { adminRouter } from './admin/index.js';
 import { assessmentsRouter } from './assessments/index.js';
 import { decksRouter } from './decks/index.js';
 import { teacherRouter } from './teacher/index.js';
+import { reportsRouter } from './reports/index.js';
 import { scopedRouter } from './scoping/index.js';
 import { syncRouter } from './sync/sync.routes.js';
 
@@ -72,6 +73,7 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   app.use(academicRouter({ auth, pool }));
   app.use(adminRouter({ auth, resets, limits: authLimits, pool }));
   app.use(teacherRouter({ auth, pool }));
+  app.use(reportsRouter({ auth, pool }));
   app.use(assessmentsRouter({ auth, pool }));
 
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', 'No encontramos lo que buscas.')));

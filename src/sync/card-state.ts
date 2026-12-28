@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { reviewedCard } from '../decks/asked-cards.js';
+import { shortFront } from '../reports/notices.js';
 import { type CardMemory, LEECH_LAPSES, targetRetention } from './fsrs.js';
 import { localDay } from './local-day.js';
 import { SCOPE } from './pull.js';
@@ -236,8 +237,7 @@ async function alertAuthors(client: PoolClient, studentId: number, cardIds: numb
   await client.query(
     `${SCOPE} INSERT INTO notification (user_id, type, title, body, link)
      SELECT d.author_id, 'leech_alert', 'Tarjeta problemática',
-            'La tarjeta «' || CASE WHEN length(c.front) > 60 THEN left(c.front, 59) || '…' ELSE c.front END ||
-              '» del mazo ' || left(d.name, 80) || ' se falla con frecuencia.',
+            'La tarjeta «' || ${shortFront('c')} || '» del mazo ' || left(d.name, 80) || ' se falla con frecuencia.',
             'reportes?tarjeta=' || c.card_id
        FROM card c
        JOIN deck d ON d.deck_id = c.deck_id AND NOT d.is_deleted
