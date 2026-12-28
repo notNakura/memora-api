@@ -3,7 +3,7 @@
 import type { Pool } from 'pg';
 import type { InstitutionScope } from '../scoping/index.js';
 import { deckNotVisible } from './decks.service.js';
-import type { CatalogQuery, NewDeck } from './validation.js';
+import type { CatalogQuery, NewDeck, Zone } from './validation.js';
 import { publicName, VISIBLE_DECKS } from './visibility.js';
 
 type Actor = { userId: number; scope: InstitutionScope };
@@ -29,7 +29,7 @@ export type DeckDetail = DeckSummary & {
   endorsedBy: string | null;
   /** In order; cards without a unit come last, in an entry with null unitId, number and name. */
   units: { unitId: number | null; number: number | null; name: string | null; cardCount: number }[];
-  preview: { cardId: number; type: string; front: string; back: string }[];
+  preview: { cardId: number; type: string; front: string; back: string; imageId: string | null; zones: Zone[] }[];
 };
 
 const PREVIEW_CARDS = 3;
@@ -84,7 +84,8 @@ export function createCatalogService(pool: Pool) {
                     FROM card c LEFT JOIN unit un ON un.unit_id = c.unit_id
                    WHERE c.deck_id = d.deck_id AND c.is_active GROUP BY un.unit_id) x), '[]') AS units,
                 COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x."cardId") FROM (
-                  SELECT c.card_id AS "cardId", c.type, c.front, c.back FROM card c
+                  SELECT c.card_id AS "cardId", c.type, c.front, c.back, c.image_id AS "imageId",
+                         COALESCE(c.image_zones, '[]') AS zones FROM card c
                    WHERE c.deck_id = d.deck_id AND c.is_active ORDER BY c.card_id LIMIT ${PREVIEW_CARDS}) x), '[]') AS preview
            ${DECK_FROM} WHERE d.deck_id = $3 AND d.deck_id IN (SELECT deck_id FROM visible_deck)`,
         [userId, scope.institutionId, deckId],

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import { SCOPE } from '../sync/pull.js';
@@ -12,9 +12,23 @@ export type UploadedImage = Omit<CleanImage, 'data'> & { imageId: string; byteSi
  * SQL condition over the card_image alias `i`, after SCOPE ($1 = caller): some card shows it to them, in a deck they can
  * see or in an assessment of theirs. A deleted or hidden card does not, unless a question of theirs still asks it.
  */
-export const SHOWN_TO_CALLER = `EXISTS (SELECT 1 FROM card c WHERE c.image_id = i.image_id AND (
+const SHOWN_TO_CALLER = `EXISTS (SELECT 1 FROM card c WHERE c.image_id = i.image_id AND (
     (c.is_active AND (c.deck_id IN (SELECT deck_id FROM visible_deck) OR c.deck_id IN (SELECT deck_id FROM all_deck)))
     OR c.card_id IN (SELECT card_id FROM question WHERE assessment_id IN (SELECT assessment_id FROM my_assessment))))`;
+
+/**
+ * Which of these images the caller may put in a card: the ones they uploaded and the ones they can see. They cannot be
+ * deleted until the transaction ends. The answer does not tell a missing one from another person's.
+ */
+export async function lockUsableImages(client: PoolClient, userId: number, imageIds: string[]): Promise<Set<string>> {
+  if (!imageIds.length) return new Set();
+  const { rows } = await client.query<{ image_id: string }>(
+    `${SCOPE} SELECT i.image_id FROM card_image i
+      WHERE i.image_id = ANY($2) AND (i.owner_id = $1 OR ${SHOWN_TO_CALLER}) FOR KEY SHARE OF i`,
+    [userId, imageIds],
+  );
+  return new Set(rows.map((r) => r.image_id));
+}
 
 export function createImagesService(pool: Pool) {
   return {

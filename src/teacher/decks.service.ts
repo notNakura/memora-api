@@ -7,6 +7,7 @@ import { withTransaction } from '../db.js';
 import { DECK_FROM, type DeckSummary, SUMMARY } from '../decks/catalog.service.js';
 import { deckNotVisible } from '../decks/decks.service.js';
 import { visibilityChanged } from '../decks/endorsements.js';
+import type { Zone } from '../decks/validation.js';
 import { VISIBLE_DECKS } from '../decks/visibility.js';
 import { ApiError } from '../http/errors.js';
 import { notifyEndorsement } from '../notices/notices.js';
@@ -28,6 +29,7 @@ export type DeckCard = {
   back: string;
   /** Its image, at GET /images/:imageId. */
   imageId: string | null;
+  zones: Zone[];
   options: { optionId: number; text: string; isCorrect: boolean }[];
 };
 export type Assignment = { deckId: number; sectionId: number; assignedAt: string; examDate: string | null };
@@ -72,6 +74,7 @@ export function createTeacherDecksService(pool: Pool) {
         `${VISIBLE_DECKS}
          SELECT COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x."cardId") FROM (
                   SELECT c.card_id AS "cardId", c.type, c.front, c.back, c.image_id AS "imageId",
+                         COALESCE(c.image_zones, '[]') AS zones,
                          CASE WHEN un.unit_id IS NOT NULL THEN
                            jsonb_build_object('unitId', un.unit_id, 'number', un.number, 'name', un.name) END AS unit,
                          COALESCE((SELECT jsonb_agg(jsonb_build_object('optionId', o.option_id, 'text', o.text,

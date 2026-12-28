@@ -96,7 +96,7 @@ describe('POST /institutions/:institutionId/decks', () => {
       'cards.2.front': 'Tarjeta 3: marca el espacio por completar con ____.',
       'cards.3.back': 'Tarjeta 4: escribe al menos dos pasos separados por | y sin pasos vacíos.',
       'cards.4.options': 'Tarjeta 5: marca una sola opción correcta.',
-      'cards.5.type': 'Tarjeta 6: las tarjetas de imagen con zonas tapadas todavía no están disponibles.',
+      'cards.5.imageId': 'Tarjeta 6: elige una imagen.',
     });
     const unit = await create(maria, { ...deck, cards: [basic, { ...basic, unitId: 999 }] });
     expect(unit.body.error.fields).toEqual({ 'cards.1.unitId': 'Tarjeta 2: la unidad no es de la materia del mazo.' });
