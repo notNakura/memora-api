@@ -4,7 +4,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../db.js';
 import { VISIBLE_DECKS } from '../decks/visibility.js';
-import { addAnswer, addAttempt, gradeAttempts, isRetake, updateAttempt } from './attempts.js';
+import { addAnswer, addAttempt, isRetake, settleAttempts, updateAttempt } from './attempts.js';
 import { type PushedCards, recomputeCardStates, storeStateWithoutHistory } from './card-state.js';
 import { SCOPE } from './pull.js';
 import { PHONE_DATE, REASONS, reject, Rejected } from './rejections.js';
@@ -45,7 +45,7 @@ const ONLINE_ONLY_TABLES = new Set(['deck', 'card', 'card_option']);
 const COLUMNS: Record<string, string[]> = {
   review_log: [
     'review_id', 'student_id', 'card_id', 'occurred_at', 'source', 'rating', 'applied_rating', 'response_time_ms',
-    'elapsed_days', 'retrievability', 'new_stability', 'new_difficulty', 'challenge_id', 'attempt_id',
+    'elapsed_days', 'retrievability', 'new_stability', 'new_difficulty', 'challenge_id',
   ],
   challenge: [
     'challenge_id', 'student_id', 'started_at', 'finished_at', 'total_time_sec', 'time_per_question_sec',
@@ -135,6 +135,11 @@ async function applyChange(client: PoolClient, change: Change, userId: number, p
     case 'review_log': {
       if (op !== 'insert') reject(REASONS.appendOnly);
       own(payload, 'student_id', userId);
+      if (payload.source === 'assessment' || payload.source === 'diagnostic' || payload.attempt_id) {
+        // The server writes these from the answers when it grades the attempt, so they cannot count twice.
+        await assertOwnRow(client, 'SELECT 1 FROM attempt WHERE attempt_id = $1 AND student_id = $2', [payload.attempt_id, userId]);
+        return { status: 'duplicate' };
+      }
       if (!UUID.test(String(payload.review_id)) || !PHONE_DATE.test(String(payload.occurred_at)) || !Number.isInteger(payload.card_id)) {
         reject(REASONS.invalid);
       }
@@ -255,13 +260,13 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
   return withTransaction(pool, async (client) => {
     const results: ChangeResult[] = [];
     let conflicts = 0;
-    const pushed: PushedCards = { reviews: new Map(), states: new Map() };
+    const pushed: PushedCards = { reviews: new Map(), states: new Map(), graded: [] };
     // One push at a time per student: two phones at once must not compute a card without each other's reviews.
     await client.query('SELECT 1 FROM app_user WHERE user_id = $1 FOR NO KEY UPDATE', [userId]);
-    const hasAttempts = changes.some((c) => c.table === 'attempt');
+    const settle = async () => pushed.graded.push(...(await settleAttempts(client, userId)));
     for (const change of changes) {
-      // The first attempt may come in this same batch, and its result decides whether there is a second one.
-      if (change.table === 'attempt' && isRetake(change.payload)) await gradeAttempts(client, userId);
+      // The first attempt and the reviews of its plan may come in this same batch, and they decide whether there is a second.
+      if (change.table === 'attempt' && isRetake(change.payload)) await settle();
       await client.query('SAVEPOINT change');
       try {
         const outcome = await applyChange(client, change, userId, pushed);
@@ -276,7 +281,7 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
         else throw err;
       }
     }
-    if (hasAttempts) await gradeAttempts(client, userId);
+    if (changes.some((c) => c.table === 'attempt' || c.table === 'review_log')) await settle();
     for (const changeId of await recomputeCardStates(client, userId, pushed)) {
       const result = results.find((r) => r.id === changeId && r.status === 'applied');
       if (result) result.conflict = true;
