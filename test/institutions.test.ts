@@ -259,6 +259,26 @@ describe('POST /institutions', () => {
     ]);
   });
 
+  it('a course starts with one area, «General», in the audit log; the other types with none', async () => {
+    const person = await signUpComplete(ctx);
+    const areasOf = async (type: string) => {
+      const res = await create(person.accessToken, { name: `Institución ${type}`, type });
+      const { id } = res.body.institution;
+      const areas = await ctx.pool.query('SELECT area_id, name FROM area WHERE institution_id = $1', [id]);
+      const logged = await ctx.pool.query(
+        `SELECT user_id, action, record_id, new_value FROM audit_log WHERE institution_id = $1`,
+        [id],
+      );
+      return { areas: areas.rows, logged: logged.rows };
+    };
+    const course = await areasOf('course');
+    expect(course.areas).toEqual([{ area_id: expect.any(Number), name: 'General' }]);
+    expect(course.logged).toEqual([
+      { user_id: person.id, action: 'area_created', record_id: String(course.areas[0].area_id), new_value: '{"name":"General"}' },
+    ]);
+    for (const type of ['university', 'institute']) expect(await areasOf(type)).toEqual({ areas: [], logged: [] });
+  });
+
   it('asks to confirm a duplicate name (409 INSTITUTION_NAME_TAKEN), then creates it with confirmDuplicate', async () => {
     const person = await signUpComplete(ctx);
     const before = Number((await ctx.pool.query('SELECT COUNT(*) FROM institution')).rows[0].count);

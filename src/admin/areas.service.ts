@@ -29,6 +29,19 @@ export type AdminEntry = {
 
 export type AreaEntry = { areaId: number; name: string; subjectCount: number; admins: { membershipId: number; userId: number; name: string }[] };
 
+/** What the institution already has, for its first steps (memora-app#140). Closed terms and archived sections count: they were done. */
+export type SetupProgress = {
+  type: InstitutionScope['type'];
+  terms: number;
+  subjects: number;
+  sections: number;
+  /** Active in the institution, with or without a section. */
+  teachers: number;
+  sectionsWithTeacher: number;
+  /** Ever in a section, also on its list or waiting for approval. */
+  enrollments: number;
+};
+
 type Actor = { userId: number; scope: InstitutionScope };
 
 const areaNameTaken = () =>
@@ -67,6 +80,26 @@ async function joinSettings(db: Pool | PoolClient, institutionId: number): Promi
   };
 }
 
+async function setupProgress(pool: Pool, institutionId: number): Promise<SetupProgress> {
+  const { rows } = await pool.query<SetupProgress>(
+    `WITH sections AS (
+       SELECT s.section_id, s.teacher_id FROM section s
+         JOIN subject su ON su.subject_id = s.subject_id JOIN area a ON a.area_id = su.area_id
+        WHERE a.institution_id = $1)
+     SELECT i.type,
+            (SELECT count(*)::int FROM academic_term t WHERE t.institution_id = $1) AS terms,
+            (SELECT count(*)::int FROM subject su JOIN area a ON a.area_id = su.area_id WHERE a.institution_id = $1) AS subjects,
+            (SELECT count(*)::int FROM sections) AS sections,
+            (SELECT count(*)::int FROM membership m
+              WHERE m.institution_id = $1 AND m.role = 'teacher' AND m.status = 'active') AS teachers,
+            (SELECT count(teacher_id)::int FROM sections) AS "sectionsWithTeacher",
+            (SELECT count(*)::int FROM enrollment e JOIN sections s ON s.section_id = e.section_id) AS enrollments
+       FROM institution i WHERE i.institution_id = $1`,
+    [institutionId],
+  );
+  return rows[0];
+}
+
 async function findArea(db: Pool | PoolClient, institutionId: number, areaId: number, lock = false) {
   const { rows } = await db.query<{ area_id: number; name: string }>(
     `SELECT area_id, name FROM area WHERE area_id = $1 AND institution_id = $2${lock ? ' FOR UPDATE' : ''}`,
@@ -88,9 +121,9 @@ async function checkAreaName(client: PoolClient, institutionId: number, name: st
 
 export function createAreasService(pool: Pool) {
   return {
-    /** Screen 34: the code with its join mode, the areas with their admins and the admins of the institution. */
+    /** Screen 34: the code with its join mode, the areas with their admins, the admins of the institution and how far its setup is. */
     async overview(institutionId: number) {
-      const join = await joinSettings(pool, institutionId);
+      const [join, setup] = await Promise.all([joinSettings(pool, institutionId), setupProgress(pool, institutionId)]);
       const { rows: areaRows } = await pool.query<{ area_id: number; name: string; subjects: number }>(
         `SELECT a.area_id, a.name, (SELECT count(*)::int FROM subject s WHERE s.area_id = a.area_id) AS subjects
            FROM area a WHERE a.institution_id = $1 ORDER BY a.name, a.area_id`,
@@ -126,7 +159,7 @@ export function createAreasService(pool: Pool) {
           .filter((ad) => ad.areaId === a.area_id)
           .map(({ membershipId, userId, name }) => ({ membershipId, userId, name })),
       }));
-      return { join, areas, admins };
+      return { join, areas, admins, setup };
     },
 
     /** Step 5 of CU-34: the active members who can be named admins. */
