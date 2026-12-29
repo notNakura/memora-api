@@ -23,6 +23,9 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
   códigos dejan de servir; al reabrirlo siguen archivadas hasta que el administrador las restaure.
 - Retiro de un estudiante por el profesor de la sección (`DELETE /institutions/:id/teacher/sections/:id/students/:id`). Su historial
   se conserva y recibe un aviso; su teléfono deja de recibir la sección. Si usa el código otra vez, espera la aprobación.
+- Desempeño de un estudiante para su profesor (`GET …/teacher/sections/:id/students/:id`). En cada unidad, `locked` dice si está
+  bloqueada en el teléfono del estudiante, contando también los mazos que hizo o agregó, sin decir cuáles son. No llega si la
+  institución está suspendida. La regla (`src/sync/locked-units.ts`) es una copia de la del teléfono y debe ir igual.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
   Corregir una tarjeta que ya se preguntó en una evaluación no cambia esa pregunta ni sus notas.
