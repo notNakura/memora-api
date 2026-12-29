@@ -786,8 +786,125 @@ describe('Moderación y bitácora (screen 37)', () => {
       },
     ]);
     expect(res.body.cards).toEqual([
-      { cardId, deckId, deckName: 'Física I – fórmulas', type: 'basic', front: 'F = ?', imageId: null, zones: [], reportCount: 3, isHidden: false },
+      {
+        cardId,
+        deckId,
+        deckName: 'Física I – fórmulas',
+        type: 'basic',
+        front: 'F = ?',
+        back: 'm·a',
+        imageId: null,
+        zones: [],
+        reportCount: 3,
+        reports: Array(3).fill({ description: null, reportedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), daysAgo: 0 }),
+        isHidden: false,
+      },
     ]);
+  });
+
+  it('gives the comment and the day of each report, newest first, and never who sent it', async () => {
+    const inst = await insertInstitution();
+    const { deckId, cardId } = await reportedDeck(inst, 1);
+    const reporter = await signUpComplete(ctx, { firstNames: 'Wilfredo', lastNames: 'Quintanilla' });
+    const report = (reason: string, description: string, at: string) =>
+      ctx.pool.query(`INSERT INTO error_report (card_id, reporter_id, reason, description, reported_at) VALUES ($1, $2, $3, $4, ${at})`, [
+        cardId, reporter.id, reason, description,
+      ]);
+    // 2 in the morning in UTC is still the day before where the students are; the clock of that phone was ahead.
+    await report('inappropriate', 'Se burla de un compañero', "(CURRENT_DATE - 3) + TIME '02:00'");
+    await report('inappropriate', 'Tiene un insulto', "LOCALTIMESTAMP + INTERVAL '5 days'");
+    await report('wrong_answer', 'Falta la unidad', 'LOCALTIMESTAMP'); // that one is for its author
+    const P = base(inst.institutionId);
+    const list = await as(inst.admin).get(`${P}/moderation`);
+    const reports = list.body.cards[0].reports;
+    expect(reports.map((r: { description: string | null }) => r.description)).toEqual(['Tiene un insulto', 'Se burla de un compañero', null]);
+    expect(reports[0].daysAgo).toBe(0);
+    const day = await ctx.pool.query(`SELECT to_char(CURRENT_DATE - 4, 'YYYY-MM-DD') AS day`);
+    expect(reports[1].reportedAt).toBe(day.rows[0].day);
+    const deck = await as(inst.admin).get(`${P}/moderation/decks/${deckId}`);
+    expect(deck.body.cards[0].reports).toEqual(reports);
+    for (const res of [list, deck]) {
+      expect(JSON.stringify(res.body)).not.toMatch(/Wilfredo|Quintanilla|reporter/i);
+      for (const r of res.body.cards[0].reports) expect(Object.keys(r).sort()).toEqual(['daysAgo', 'description', 'reportedAt']);
+    }
+  });
+
+  it('opens a deck of the list to read it: all its cards by pages, with their answer and which are hidden', async () => {
+    const inst = await insertInstitution();
+    const { deckId, cardId } = await reportedDeck(inst, 1);
+    const add = async (front: string, type = 'basic') =>
+      (await ctx.pool.query(`INSERT INTO card (deck_id, type, front, back) VALUES ($1, $2, $3, 'ok') RETURNING card_id`, [deckId, type, front])).rows[0]
+        .card_id as number;
+    const quiz = await add('¿Unidad de la fuerza?');
+    await ctx.pool.query(`INSERT INTO card_option (card_id, text, is_correct) VALUES ($1, 'Newton', TRUE), ($1, 'Joule', FALSE)`, [quiz]);
+    const deleted = await add('Borrada por su autor');
+    await ctx.pool.query('UPDATE card SET is_active = FALSE WHERE card_id = $1', [deleted]);
+    const P = base(inst.institutionId);
+    await as(inst.admin).post(`${P}/moderation/cards/${cardId}/hide`);
+
+    const first = await as(inst.admin).get(`${P}/moderation/decks/${deckId}?limit=1`);
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({
+      deck: { deckId, name: 'Física I – fórmulas' },
+      cards: [{ cardId, front: 'F = ?', back: 'm·a', unit: null, options: [], isHidden: true, reports: [{ daysAgo: 0 }] }],
+      nextAfter: cardId,
+    });
+    const next = await as(inst.admin).get(`${P}/moderation/decks/${deckId}?limit=1&after=${cardId}`);
+    expect(next.body).toMatchObject({ cards: [{ cardId: quiz, isHidden: false, reports: [] }], nextAfter: null });
+    expect(next.body.cards[0].options).toMatchObject([{ text: 'Newton', isCorrect: true }, { text: 'Joule', isCorrect: false }]);
+    expect((await as(inst.admin).get(`${P}/moderation/decks/${deckId}?limit=0`)).status).toBe(400);
+  });
+
+  it('does not open a deck that nobody reported, a private or deleted one, or one of another institution', async () => {
+    const inst = await insertInstitution();
+    const P = base(inst.institutionId);
+    const clean = await reportedDeck(inst, 0);
+    const kept = await reportedDeck(inst, 1);
+    await as(inst.admin).post(`${P}/moderation/decks/${kept.deckId}/keep`);
+    const secret = await reportedDeck(inst, 1);
+    await ctx.pool.query(`UPDATE deck SET visibility = 'private' WHERE deck_id = $1`, [secret.deckId]);
+    const deleted = await reportedDeck(inst, 1);
+    await ctx.pool.query('UPDATE deck SET is_deleted = TRUE WHERE deck_id = $1', [deleted.deckId]);
+    const foreign = await reportedDeck(await insertInstitution(), 1);
+    for (const { deckId } of [clean, kept, secret, deleted, foreign]) {
+      const res = await as(inst.admin).get(`${P}/moderation/decks/${deckId}`);
+      expect([res.status, res.body.error?.code]).toEqual([404, 'DECK_NOT_FOUND']);
+    }
+    expect((await as(inst.admin).get(`${P}/moderation/decks/x`)).status).toBe(404);
+  });
+
+  it('is only for the administrators of the institution: not of an area, nor its teachers', async () => {
+    const inst = await insertInstitution();
+    const { deckId, cardId } = await reportedDeck(inst, 1);
+    const areaAdmin = await signUpComplete(ctx);
+    await addMembership(areaAdmin.id, inst.institutionId, 'area_admin', 'active', inst.areaId);
+    const teacher = await signUpComplete(ctx);
+    await addMembership(teacher.id, inst.institutionId, 'teacher');
+    const foreign = (await insertInstitution()).admin;
+    const P = base(inst.institutionId);
+    for (const who of [areaAdmin, teacher, foreign]) {
+      for (const path of ['moderation', `moderation/decks/${deckId}`, 'audit']) expect((await as(who).get(`${P}/${path}`)).status).toBe(403);
+      expect((await as(who).post(`${P}/moderation/cards/${cardId}/keep`)).status).toBe(403);
+    }
+  });
+
+  it('keeps a reported card: its reports are dismissed, whoever sent them is told and the log says it', async () => {
+    const inst = await insertInstitution();
+    const { deckId, cardId } = await reportedDeck(inst, 2);
+    const P = base(inst.institutionId);
+    const res = await as(inst.admin).post(`${P}/moderation/cards/${cardId}/keep`);
+    expect([res.status, res.body.card]).toEqual([200, { cardId, isHidden: false }]);
+    expect((await as(inst.admin).get(`${P}/moderation`)).body).toEqual({ decks: [], cards: [] });
+    const { rows } = await ctx.pool.query('SELECT status, reviewer_id FROM error_report WHERE card_id = $1', [cardId]);
+    expect(rows).toEqual(Array(2).fill({ status: 'dismissed', reviewer_id: inst.admin.id }));
+    const { body } = await as(inst.admin).get(`${P}/audit?action=card_report_dismissed`);
+    expect(body.entries).toMatchObject([{ recordId: String(cardId), target: { deck: 'Física I – fórmulas' } }]);
+    // It is not taken for the copy that a question keeps (asked-cards.ts), so it can still be moderated.
+    expect((await as(inst.admin).post(`${P}/moderation/cards/${cardId}/hide`)).status).toBe(200);
+
+    const foreign = await reportedDeck(await insertInstitution(), 1);
+    expect((await as(inst.admin).post(`${P}/moderation/cards/${foreign.cardId}/keep`)).status).toBe(404);
+    expect(deckId).not.toBe(foreign.deckId);
   });
 
   it('counts the students of the sections that have the deck assigned, once each', async () => {
@@ -891,6 +1008,92 @@ describe('Moderación y bitácora (screen 37)', () => {
 
     const filtered = await as(inst.admin).get(`${P}/audit?action=area_created&userId=${inst.admin.id}`);
     expect(filtered.body.entries).toHaveLength(2);
+  });
+});
+
+describe('what each entry of the log was about (screen 37)', () => {
+  const NOTHING = { person: null, section: null, area: null, subject: null, unit: null, deck: null, assessment: null };
+  const log = (institutionId: number, actor: number, action: string, table: string, recordId: string, old: unknown = null, value: unknown = null) =>
+    ctx.pool.query(
+      `INSERT INTO audit_log (user_id, institution_id, action, table_name, record_id, old_value, new_value) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [actor, institutionId, action, table, recordId, old && JSON.stringify(old), value && JSON.stringify(value)],
+    );
+  /** Everything the log names, in an institution. */
+  async function world() {
+    const inst = await insertInstitution();
+    const code = await insertSection(inst.institutionId, inst.areaId);
+    const { rows } = await ctx.pool.query(
+      `SELECT s.section_id AS "sectionId", s.name AS "sectionName", su.subject_id AS "subjectId", su.code FROM section s JOIN subject su USING (subject_id) WHERE s.join_code = $1`,
+      [code],
+    );
+    const at = rows[0] as { sectionId: number; sectionName: string; subjectId: number; code: string };
+    const student = await signUpComplete(ctx, { firstNames: 'Daniela', lastNames: 'Suárez' });
+    const membershipId = await addMembership(student.id, inst.institutionId, 'student');
+    const one = async (sql: string, values: unknown[]) => (await ctx.pool.query(sql, values)).rows[0].id as number;
+    const unitId = await one(`INSERT INTO unit (subject_id, number, name) VALUES ($1, 1, 'Fundamentos') RETURNING unit_id AS id`, [at.subjectId]);
+    const deckId = await one(
+      `INSERT INTO deck (author_id, subject_id, name, visibility) VALUES ($1, $2, 'Repaso', 'section') RETURNING deck_id AS id`,
+      [student.id, at.subjectId],
+    );
+    const cardId = await one(`INSERT INTO card (deck_id, front, back) VALUES ($1, 'a', 'b') RETURNING card_id AS id`, [deckId]);
+    const assessmentId = await one(
+      `INSERT INTO assessment (deck_id, section_id, type, title) VALUES ($1, $2, 'teacher', 'Parcial 1') RETURNING assessment_id AS id`,
+      [deckId, at.sectionId],
+    );
+    return { inst, at, student, membershipId, unitId, deckId, cardId, assessmentId, section: { subjectCode: at.code, name: at.sectionName } };
+  }
+  type World = Awaited<ReturnType<typeof world>>;
+  const entriesFor = ({ at, student, membershipId, unitId, deckId, cardId, assessmentId, inst }: World): [string, string, string, unknown?, unknown?][] => [
+    ['section_code_renewed', 'section', `${at.sectionId}`],
+    ['enrollment_approved', 'enrollment', `${at.sectionId}-${student.id}`],
+    ['roster_imported', 'enrollment', `${at.sectionId}`],
+    ['unit_unlocked', 'unit_unlock', `${student.id}-${unitId}`],
+    ['exception_granted', 'assessment_exception', `${assessmentId}-${student.id}`],
+    ['assessment_updated', 'assessment', `${assessmentId}`],
+    ['attempt_voided', 'attempt', '0d9f7c1e-0000-4000-8000-000000000001', { assessmentId, studentId: student.id }],
+    ['deck_unassigned', 'deck_assignment', `${deckId}`, { sectionId: at.sectionId }],
+    ['card_hidden', 'card', `${cardId}`],
+    ['teacher_approved', 'membership', `${membershipId}`],
+    ['email_corrected', 'app_user', `${student.id}`],
+    ['subject_deleted', 'subject', '2000000000', null, { areaId: inst.areaId }],
+    ['unit_updated', 'unit', `${unitId}`],
+  ];
+  const targets = async (inst: World['inst']) =>
+    (await as(inst.admin).get(`${base(inst.institutionId)}/audit`)).body.entries.map((e: { target: unknown }) => e.target).reverse();
+
+  it('names the section, person, area, subject, deck or assessment, also in the entries of before', async () => {
+    const w = await world();
+    for (const e of entriesFor(w)) await log(w.inst.institutionId, w.inst.admin.id, ...e);
+    const [person, section, area, subject] = ['Daniela Suárez', w.section, 'Odontología', 'Sistemas de Información III'];
+    expect(await targets(w.inst)).toEqual(
+      [
+        { section },
+        { section, person },
+        { section },
+        { person, unit: 'Fundamentos', subject, area },
+        { person, section, assessment: 'Parcial 1' },
+        { section, assessment: 'Parcial 1' },
+        { person, section, assessment: 'Parcial 1' },
+        { deck: 'Repaso', section },
+        { deck: 'Repaso' },
+        { person },
+        { person },
+        { area },
+        { unit: 'Fundamentos', subject, area },
+      ].map((t) => ({ ...NOTHING, ...t })),
+    );
+  });
+
+  it('names nothing of another institution nor a private deck, and stands ids that lead nowhere', async () => {
+    const [w, other] = [await world(), await world()];
+    for (const e of entriesFor(other)) await log(w.inst.institutionId, w.inst.admin.id, ...e);
+    await ctx.pool.query(`UPDATE deck SET visibility = 'private' WHERE deck_id = $1`, [w.deckId]);
+    await log(w.inst.institutionId, w.inst.admin.id, 'card_deleted', 'card', `${w.cardId}`);
+    await log(w.inst.institutionId, w.inst.admin.id, 'deck_unassigned', 'deck_assignment', `${w.deckId}`);
+    for (const id of ['', '-', '1-', '99999999999-x', 'abc', '2147483647']) await log(w.inst.institutionId, w.inst.admin.id, 'enrollment_left', 'enrollment', id);
+    const all = await targets(w.inst);
+    expect(all).toHaveLength(entriesFor(other).length + 8);
+    for (const target of all) expect(target).toEqual(NOTHING);
   });
 });
 

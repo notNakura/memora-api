@@ -9,7 +9,8 @@ import type { Zone } from '../decks/validation.js';
 import { ApiError } from '../http/errors.js';
 import { closeCardReports } from '../reports/notices.js';
 import type { InstitutionScope } from '../scoping/index.js';
-import { localDateOf } from '../sync/local-day.js';
+import { LOCAL_TODAY, localDateOf } from '../sync/local-day.js';
+import { type AuditTarget, auditTargets } from './audit-targets.js';
 import { PERSON_NAME } from './shared.js';
 
 export type ReportedDeck = {
@@ -25,16 +26,36 @@ export type ReportedDeck = {
   isHidden: boolean;
 };
 
+/** A report as who moderates reads it: never who sent it. Only the day, because the time would tell who was reviewing. */
+export type InappropriateReport = { description: string | null; reportedAt: string; daysAgo: number };
+
 export type ReportedCard = {
   cardId: number;
   deckId: number;
   deckName: string;
   type: string;
   front: string;
+  back: string;
   /** Image cards only, at GET /images/:imageId. */
   imageId: string | null;
   zones: Zone[];
   reportCount: number;
+  /** Newest first: the open ones, and those that got it hidden while it is. */
+  reports: InappropriateReport[];
+  isHidden: boolean;
+};
+
+/** A card of a deck in moderation, as it is read before deciding. */
+export type ModeratedCard = {
+  cardId: number;
+  unit: { unitId: number; number: number; name: string } | null;
+  type: string;
+  front: string;
+  back: string;
+  imageId: string | null;
+  zones: Zone[];
+  options: { optionId: number; text: string; isCorrect: boolean }[];
+  reports: InappropriateReport[];
   isHidden: boolean;
 };
 
@@ -48,6 +69,8 @@ export type AuditEntry = {
   recordId: string;
   oldValue: unknown;
   newValue: unknown;
+  /** Who or what it was about, by name. */
+  target: AuditTarget;
 };
 
 export type AuditFilters = { action?: string; userId?: number; from?: string; to?: string; before?: string; limit: number };
@@ -61,17 +84,36 @@ const cardNotFound = () => new ApiError(404, 'CARD_NOT_FOUND', 'No encontramos e
 const DECK_IN_INSTITUTION = `JOIN subject su ON su.subject_id = d.subject_id JOIN area ar ON ar.area_id = su.area_id`;
 
 /** Not an image card whose author deleted it and whose image is gone (images/usage.ts): there is nothing to judge nor restore. */
-const HAS_CONTENT = `(c.type <> 'image_occlusion' OR c.image_id IS NOT NULL)`;
+const hasContent = (card: string) => `(${card}.type <> 'image_occlusion' OR ${card}.image_id IS NOT NULL)`;
 
-/** SQL condition over card `c` and deck `d`: the card is in the moderation list, reported or hidden after a report. */
-const IN_MODERATION = `NOT d.is_deleted AND d.visibility <> 'private' AND NOT ${isAskedCopy('c')} AND ${HAS_CONTENT}
-  AND EXISTS (SELECT 1 FROM error_report r WHERE r.card_id = c.card_id AND r.reason = 'inappropriate'
-                AND (r.status = 'open' OR NOT c.is_active))`;
+/** SQL condition over deck `d`: the administrator may moderate it. */
+const MODERATABLE = `NOT d.is_deleted AND d.visibility <> 'private'`;
 
-/** SQL condition over the card_image alias `i`: a card with it waits for the decision of the caller ($1), who sees what they judge. */
+/** SQL condition over a card alias of a deck `d`: the card is in the moderation list, reported or hidden after a report. */
+const inModeration = (card: string) => `${MODERATABLE} AND NOT ${isAskedCopy(card)} AND ${hasContent(card)}
+  AND EXISTS (SELECT 1 FROM error_report r WHERE r.card_id = ${card}.card_id AND r.reason = 'inappropriate'
+                AND (r.status = 'open' OR NOT ${card}.is_active))`;
+
+/** SQL condition over deck `d`: it or some card of it is in the moderation list, so its cards can be read there. */
+const OPEN_TO_MODERATION = `${MODERATABLE} AND (d.is_hidden
+  OR EXISTS (SELECT 1 FROM card x WHERE x.deck_id = d.deck_id AND ${inModeration('x')}))`;
+/** SQL condition over card `c` of such a deck: the students see it, or it can be restored. */
+const CARD_TO_READ = `${hasContent('c')} AND (c.is_active OR (${inModeration('c')}))`;
+
+/** SQL condition over the card_image alias `i`: it is in a deck that waits for the decision of the caller ($1), who sees what they judge. */
 export const MODERATED_BY_CALLER = `EXISTS (SELECT 1 FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
     JOIN membership m ON m.institution_id = ar.institution_id
-  WHERE c.image_id = i.image_id AND m.user_id = $1 AND m.role = 'institution_admin' AND m.status = 'active' AND ${IN_MODERATION})`;
+  WHERE c.image_id = i.image_id AND m.user_id = $1 AND m.role = 'institution_admin' AND m.status = 'active'
+    AND ${OPEN_TO_MODERATION} AND ${CARD_TO_READ})`;
+
+/** The phone writes this date with its own clock, which may be ahead. */
+const REPORTED_AT = 'LEAST(r.reported_at, LOCALTIMESTAMP)';
+
+/** SQL over card `c` and deck `d`: its InappropriateReport[]. */
+const REPORTS = `COALESCE((SELECT jsonb_agg(jsonb_build_object('description', r.description, 'reportedAt', ${localDateOf(REPORTED_AT)},
+    'daysAgo', ${LOCAL_TODAY} - ${localDateOf(REPORTED_AT)}) ORDER BY r.report_id DESC)
+  FROM error_report r WHERE r.card_id = c.card_id AND r.reason = 'inappropriate'
+   AND (r.status = 'open' OR (r.status = 'fixed' AND (d.is_hidden OR NOT c.is_active)))), '[]')`;
 
 const parseJson = (text: string | null) => {
   if (text === null) return null;
@@ -117,7 +159,7 @@ export function createModerationService(pool: Pool) {
     const { rows } = await client.query<{ deck_id: number; is_active: boolean }>(
       `SELECT c.deck_id, c.is_active FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
         WHERE c.card_id = $1 AND ar.institution_id = $2 AND NOT d.is_deleted AND d.visibility <> 'private'
-          AND NOT ${isAskedCopy('c')} AND ${HAS_CONTENT}
+          AND NOT ${isAskedCopy('c')} AND ${hasContent('c')}
         FOR UPDATE OF c`,
       [cardId, institutionId],
     );
@@ -206,17 +248,19 @@ export function createModerationService(pool: Pool) {
         deck_name: string;
         type: string;
         front: string;
+        back: string;
         image_id: string | null;
         zones: Zone[];
         reports: number;
+        report_list: InappropriateReport[];
         is_active: boolean;
       }>(
-        `SELECT c.card_id, c.deck_id, d.name AS deck_name, c.type, c.front, c.is_active,
+        `SELECT c.card_id, c.deck_id, d.name AS deck_name, c.type, c.front, c.back, c.is_active, ${REPORTS} AS report_list,
                 c.image_id, COALESCE(c.image_zones, '[]') AS zones,
                 (SELECT count(*)::int FROM error_report r
                   WHERE r.card_id = c.card_id AND r.status = 'open' AND r.reason = 'inappropriate') AS reports
            FROM card c JOIN deck d ON d.deck_id = c.deck_id ${DECK_IN_INSTITUTION}
-          WHERE ar.institution_id = $1 AND ${IN_MODERATION}
+          WHERE ar.institution_id = $1 AND ${inModeration('c')}
           ORDER BY NOT c.is_active, reports DESC, c.card_id`,
         [institutionId],
       );
@@ -237,12 +281,40 @@ export function createModerationService(pool: Pool) {
           deckName: c.deck_name,
           type: c.type,
           front: c.front,
+          back: c.back,
           imageId: c.image_id,
           zones: c.zones,
           reportCount: c.reports,
+          reports: c.report_list,
           isHidden: !c.is_active,
         })),
       };
+    },
+
+    /**
+     * The cards of a deck in the moderation list, to read them before deciding, in the order of the deck: the active ones and
+     * the hidden ones that can be restored. The cursor is a card id, as in the review of the teacher.
+     */
+    async readDeck(institutionId: number, deckId: number, { after, limit }: { after?: number; limit: number }) {
+      const { rows } = await pool.query<{ name: string; cards: ModeratedCard[] }>(
+        `SELECT d.name, COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x."cardId") FROM (
+                  SELECT c.card_id AS "cardId", c.type, c.front, c.back, c.image_id AS "imageId", COALESCE(c.image_zones, '[]') AS zones,
+                         CASE WHEN un.unit_id IS NOT NULL THEN
+                           jsonb_build_object('unitId', un.unit_id, 'number', un.number, 'name', un.name) END AS unit,
+                         COALESCE((SELECT jsonb_agg(jsonb_build_object('optionId', o.option_id, 'text', o.text,
+                                                                       'isCorrect', o.is_correct) ORDER BY o.option_id)
+                                     FROM card_option o WHERE o.card_id = c.card_id), '[]') AS options,
+                         ${REPORTS} AS reports, NOT c.is_active AS "isHidden"
+                    FROM card c LEFT JOIN unit un ON un.unit_id = c.unit_id
+                   WHERE c.deck_id = d.deck_id AND ${CARD_TO_READ} AND c.card_id > $3
+                   ORDER BY c.card_id LIMIT $4) x), '[]') AS cards
+           FROM deck d ${DECK_IN_INSTITUTION}
+          WHERE d.deck_id = $1 AND ar.institution_id = $2 AND ${OPEN_TO_MODERATION}`,
+        [deckId, institutionId, after ?? 0, limit + 1],
+      );
+      if (!rows[0]) throw deckNotFound();
+      const cards = rows[0].cards.slice(0, limit);
+      return { deck: { deckId, name: rows[0].name }, cards, nextAfter: rows[0].cards.length > limit ? cards[limit - 1].cardId : null };
     },
 
     hideDeck: (actor: Actor, deckId: number) => setDeckHidden(actor, deckId, true),
@@ -267,6 +339,23 @@ export function createModerationService(pool: Pool) {
 
     hideCard: (actor: Actor, cardId: number) => setCardHidden(actor, cardId, true),
     restoreCard: (actor: Actor, cardId: number) => setCardHidden(actor, cardId, false),
+
+    /** "Mantener tarjeta": it stays as it is and its open reports are dismissed. `card_kept` is another thing (asked-cards.ts). */
+    async keepCard({ userId, scope }: Actor, cardId: number) {
+      return withTransaction(pool, async (client) => {
+        const card = await lockCard(client, scope.institutionId, cardId);
+        await closeReports(client, { cardId }, 'dismissed', userId, 'Tarjeta revisada y mantenida.');
+        await audit(client, {
+          userId,
+          institutionId: scope.institutionId,
+          action: 'card_report_dismissed',
+          tableName: 'card',
+          recordId: cardId,
+          newValue: { isActive: card.is_active },
+        });
+        return { cardId, isHidden: !card.is_active };
+      });
+    },
 
     /** CU-32, RF-54: the institution's audit log, newest first, with filters and a cursor (`before`). */
     async auditLog(institutionId: number, filters: AuditFilters): Promise<{ entries: AuditEntry[]; nextBefore: string | null }> {
@@ -303,18 +392,20 @@ export function createModerationService(pool: Pool) {
         ],
       );
       const page = rows.slice(0, filters.limit);
+      const entries = page.map((r) => ({
+        auditId: r.audit_id,
+        occurredAt: r.occurred_at,
+        userId: r.user_id,
+        actorName: r.actor_name,
+        action: r.action,
+        tableName: r.table_name,
+        recordId: r.record_id,
+        oldValue: parseJson(r.old_value),
+        newValue: parseJson(r.new_value),
+      }));
+      const targets = await auditTargets(pool, institutionId, entries);
       return {
-        entries: page.map((r) => ({
-          auditId: r.audit_id,
-          occurredAt: r.occurred_at,
-          userId: r.user_id,
-          actorName: r.actor_name,
-          action: r.action,
-          tableName: r.table_name,
-          recordId: r.record_id,
-          oldValue: parseJson(r.old_value),
-          newValue: parseJson(r.new_value),
-        })),
+        entries: entries.map((entry, i) => ({ ...entry, target: targets[i] })),
         nextBefore: rows.length > filters.limit ? page[page.length - 1].audit_id : null,
       };
     },

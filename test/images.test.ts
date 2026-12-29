@@ -221,6 +221,13 @@ describe('the cleanup', () => {
     await t.query(`INSERT INTO membership (user_id, institution_id, role, status) VALUES (8, 1, 'institution_admin', 'removed')`);
     expect(await statusOf(imageId, other)).toBe(404);
 
+    // The deck is read whole before deciding, so its other images too; not the one of a card its author deleted.
+    const sibling = await deckWithImage(t.carla);
+    await t.query('UPDATE card SET deck_id = $2 WHERE card_id = $1', [sibling.cardId, deckId]);
+    expect([await statusOf(sibling.imageId, admin), await statusOf(sibling.imageId, other)]).toEqual([200, 404]);
+    await t.query('UPDATE card SET is_active = FALSE WHERE card_id = $1', [sibling.cardId]);
+    expect(await statusOf(sibling.imageId, admin)).toBe(404);
+
     await moderate('hide'); // it can still be restored
     expect([await list(), await statusOf(imageId, admin)]).toMatchObject([{ isHidden: true, imageId }, 200]);
     await moderate('restore');

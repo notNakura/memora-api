@@ -93,6 +93,12 @@ const auditQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
+const BAD_CARD_LIMIT = 'Pide entre 1 y 100 tarjetas por página.';
+const moderatedDeckQuery = z.object({
+  after: z.coerce.number('La página no es válida.').int().positive().max(2_147_483_647).optional(),
+  limit: z.coerce.number(BAD_CARD_LIMIT).int(BAD_CARD_LIMIT).min(1, BAD_CARD_LIMIT).max(100, BAD_CARD_LIMIT).default(50),
+});
+
 const csvBody = z.object({
   csv: z.string({ error: 'Envía el contenido del archivo CSV.' }).min(1, 'El archivo está vacío.'),
   fileName: z.string().max(120).nullish().transform((v) => v ?? null),
@@ -228,6 +234,10 @@ export function adminRouter({
   router.get(`${BASE}/moderation`, ...institutionAdmin, async (req, res) => {
     res.json(await moderation.reported(req.scope!.institutionId));
   });
+  router.get(`${BASE}/moderation/decks/:deckId`, ...institutionAdmin, async (req, res) => {
+    const deckId = parseRouteId(req.params.deckId);
+    res.json(await moderation.readDeck(req.scope!.institutionId, deckId, parseBody(moderatedDeckQuery, req.query)));
+  });
   const deckAction = (path: string, run: (a: ReturnType<typeof actor>, deckId: number) => Promise<unknown>) =>
     router.post(`${BASE}/moderation/decks/:deckId/${path}`, ...institutionAdmin, async (req, res) => {
       const deckId = parseRouteId(req.params.deckId);
@@ -243,6 +253,7 @@ export function adminRouter({
     });
   cardAction('hide', moderation.hideCard);
   cardAction('restore', moderation.restoreCard);
+  cardAction('keep', moderation.keepCard);
   router.get(`${BASE}/audit`, ...institutionAdmin, async (req, res) => {
     const filters = parseBody(auditQuery, req.query);
     res.json(await moderation.auditLog(req.scope!.institutionId, filters));

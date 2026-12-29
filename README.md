@@ -65,6 +65,11 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
   profesor que lo tiene asignado (`GET /institutions/:id/reports`). Nunca dice quién reportó ni quién falla la tarjeta.
   El autor los cierra al corregir la tarjeta en su mazo o al descartarlos; los de contenido inapropiado los cierra el
   administrador en moderación. Quien reportó recibe un aviso con la respuesta, que cita la tarjeta solo si todavía puede verla.
+- Moderación (solo el administrador de la institución): de cada tarjeta reportada, el reverso y el comentario y el día de cada
+  reporte, nunca quién lo envió. `GET /admin/institutions/:id/moderation/decks/:deckId` abre en solo lectura un mazo de esa lista, y
+  `POST …/moderation/cards/:cardId/keep` mantiene la tarjeta y descarta sus reportes.
+- La bitácora dice en `target` a quién o a qué se refiere cada acción (persona, sección, área, materia, unidad, mazo o evaluación).
+  El nombre se busca al leerla, solo dentro de la institución, y nunca es el de un mazo privado.
 - Avisos de evaluación nueva, por cerrar (un día antes), nota publicada y aval de un mazo, para quien sigue en la sección. Los de
   cierre se crean cuando la persona sincroniza, así que no necesitan ningún proceso programado.
 - Insignias: «Unidad dominada», «Siete días» y «Primer reto superado». Se entregan una sola vez al sincronizar y no se quitan. La
