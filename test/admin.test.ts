@@ -208,6 +208,31 @@ describe('Áreas y administradores (screen 34)', () => {
     ]);
   });
 
+  it('says how far the setup is, counting only this institution; what was closed or archived still counts', async () => {
+    const inst = await insertInstitution();
+    const other = await insertInstitution();
+    const setup = async () => (await as(inst.admin).get(`${base(inst.institutionId)}/overview`)).body.setup;
+    const nothing = { type: 'university', terms: 0, subjects: 0, sections: 0, teachers: 0, sectionsWithTeacher: 0, enrollments: 0 };
+    expect(await setup()).toEqual(nothing);
+
+    const fill = async ({ institutionId, areaId }: { institutionId: number; areaId: number }) => {
+      const code = await insertSection(institutionId, areaId);
+      const teacher = await signUpComplete(ctx);
+      await addMembership(teacher.id, institutionId, 'teacher');
+      await addMembership((await signUpComplete(ctx)).id, institutionId, 'teacher', 'pending');
+      await ctx.pool.query(`UPDATE academic_term SET status = 'closed' WHERE institution_id = $1`, [institutionId]);
+      await ctx.pool.query(
+        `WITH s AS (UPDATE section SET teacher_id = $1, is_archived = TRUE WHERE join_code = $2 RETURNING section_id)
+         INSERT INTO enrollment (section_id, student_id, status) SELECT section_id, $3, 'pending' FROM s`,
+        [teacher.id, code, (await signUpComplete(ctx)).id],
+      );
+    };
+    await fill(other);
+    expect(await setup()).toEqual(nothing);
+    await fill(inst);
+    expect(await setup()).toEqual({ ...nothing, terms: 1, subjects: 1, sections: 1, teachers: 1, sectionsWithTeacher: 1, enrollments: 1 });
+  });
+
   it('creates an area and audits it; a repeated name answers 409 AREA_NAME_TAKEN (CU-34 3a)', async () => {
     const inst = await insertInstitution();
     const res = await as(inst.admin).post(`${base(inst.institutionId)}/areas`, { name: '  Ciencias   de la Salud ' });

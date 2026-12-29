@@ -646,9 +646,9 @@ describe('GET /sections/:sectionId/students/:studentId (screen 28, RF-38, CU-23)
     expect(body.student).toEqual({ studentId: s.id, name: 'Carla Rojas', nationalId: expect.any(String), extendedTime: true });
     expect(body.overall).toBe(25);
     expect(body.units).toEqual([
-      { unitId: w.units[0], number: 1, name: 'Fundamentos', mastery: 50, unlocked: false },
-      { unitId: w.units[1], number: 2, name: 'Modelo ER', mastery: 0, unlocked: false },
-      { unitId: w.units[2], number: 3, name: 'Normalización', mastery: null, unlocked: true },
+      { unitId: w.units[0], number: 1, name: 'Fundamentos', mastery: 50, unlocked: false, locked: false },
+      { unitId: w.units[1], number: 2, name: 'Modelo ER', mastery: 0, unlocked: false, locked: true },
+      { unitId: w.units[2], number: 3, name: 'Normalización', mastery: null, unlocked: true, locked: false },
     ]);
     expect(body.daysSinceReview).toBe(4);
     expect(body.streak).toEqual({ currentDays: 0, bestStreak: 9 });

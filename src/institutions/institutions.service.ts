@@ -1,5 +1,6 @@
 // Joining an institution with its 8-character code (screen 22, RF-59, RF-67) and registering one (screen 33, RF-57, CU-33).
 import type { Pool, PoolClient } from 'pg';
+import { audit } from '../audit/audit.js';
 import type { InstitutionType } from '../auth/user.repository.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
@@ -109,6 +110,7 @@ export function createInstitutionsService(pool: Pool) {
     /**
      * CU-33: the institution with a new random code, and its first admin (the verified person registering it).
      * 4a: an active institution with the same name (ignoring case and spaces) needs confirmDuplicate.
+     * A course does not have to be divided into areas: it starts with one (memora-app#140).
      */
     async create(
       userId: number,
@@ -129,10 +131,28 @@ export function createInstitutionsService(pool: Pool) {
           `INSERT INTO membership (user_id, institution_id, role, status) VALUES ($1, $2, 'institution_admin', 'active')`,
           [userId, created.id],
         );
+        if (data.type === 'course') await createCourseArea(client, userId, created.id);
         return created;
       });
     },
   };
+}
+
+const COURSE_AREA = 'General';
+
+async function createCourseArea(client: PoolClient, userId: number, institutionId: number) {
+  const { rows } = await client.query<{ area_id: number }>(
+    `INSERT INTO area (institution_id, name) VALUES ($1, $2) RETURNING area_id`,
+    [institutionId, COURSE_AREA],
+  );
+  await audit(client, {
+    userId,
+    institutionId,
+    action: 'area_created',
+    tableName: 'area',
+    recordId: rows[0].area_id,
+    newValue: { name: COURSE_AREA },
+  });
 }
 
 /** Retries with another code when the random one is already taken (UNIQUE join_code). */

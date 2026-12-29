@@ -119,7 +119,7 @@ async function enrollmentFor(client: PoolClient, institutionId: number, userId: 
       WHERE s.join_code = $1 AND a.institution_id = $2 AND NOT s.is_archived`,
     [code, institutionId],
   );
-  if (!rows[0]) throw new RowError('sección inexistente');
+  if (!rows[0]) throw new RowError('no hay una sección abierta con ese código');
   try {
     await client.query(
       `INSERT INTO enrollment (section_id, student_id, status) VALUES ($1, $2, $3)

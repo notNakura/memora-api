@@ -13,6 +13,7 @@ import { ApiError } from '../http/errors.js';
 import { CODE_ALPHABET, sectionFull } from '../institutions/join-codes.js';
 import { membershipStatus, upsertMembership } from '../institutions/memberships.js';
 import { isCodeExpired, LOCAL_TODAY, localDateOf, today } from '../sync/local-day.js';
+import { lockedUnitIds } from '../sync/locked-units.js';
 import { STREAK_FIELDS } from '../sync/streak.js';
 import { type Streak, streakOn } from '../sync/streak-rules.js';
 import { parseRoster, type RosterRow } from './roster-csv.js';
@@ -605,8 +606,12 @@ export function createTeacherService(pool: Pool, publicUrl: string) {
       }
     },
 
-    /** Screen 28 (RF-38, CU-23 step 4). Only an active student of the section (RNF-12). */
-    async student(actor: Actor, sectionId: number, studentId: number) {
+    /**
+     * Screen 28 (RF-38, CU-23 step 4). Only an active student of the section (RNF-12). `locked` is what their own phone locks,
+     * which `mastery` cannot tell: that one only counts the decks of the section. It is left out with `isReadOnly`: nothing of
+     * a suspended institution is studied.
+     */
+    async student(actor: Actor, sectionId: number, studentId: number, isReadOnly = false) {
       const s = await teacherSection(pool, actor.institutionId, actor.userId, sectionId);
       await assertActiveStudent(pool, sectionId, studentId);
       const [person] = (
@@ -615,7 +620,7 @@ export function createTeacherService(pool: Pool, publicUrl: string) {
           [studentId],
         )
       ).rows;
-      const [unitRows, mastery, unlocks, last, activity, attempts, hardest, streak, plan] = await Promise.all([
+      const [unitRows, mastery, unlocks, locked, last, activity, attempts, hardest, streak, plan] = await Promise.all([
         units(pool, s.subject_id),
         masteryRows(pool, sectionId, [studentId]),
         pool.query<{ unit_id: number }>(
@@ -623,6 +628,7 @@ export function createTeacherService(pool: Pool, publicUrl: string) {
             WHERE uu.student_id = $1 AND u.subject_id = $2`,
           [studentId, s.subject_id],
         ),
+        isReadOnly ? null : lockedUnitIds(pool, studentId, s.subject_id),
         pool.query<{ last_review_at: string | null; days_since_review: number | null }>(
           `SELECT to_char(MAX(occurred_at), 'YYYY-MM-DD"T"HH24:MI:SS') AS last_review_at,
                   ${LOCAL_TODAY} - ${localDateOf('MAX(occurred_at)')} AS days_since_review
@@ -679,6 +685,7 @@ export function createTeacherService(pool: Pool, publicUrl: string) {
           name: u.name,
           mastery: studentMastery(mastery.filter((m) => m.unit_id === u.unit_id)),
           unlocked: unlocked.has(u.unit_id),
+          ...(locked && { locked: locked.has(u.unit_id) }),
         })),
         lastReviewAt: last.rows[0]?.last_review_at ?? null,
         daysSinceReview: last.rows[0]?.days_since_review ?? null,

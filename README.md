@@ -23,6 +23,9 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
   códigos dejan de servir; al reabrirlo siguen archivadas hasta que el administrador las restaure.
 - Retiro de un estudiante por el profesor de la sección (`DELETE /institutions/:id/teacher/sections/:id/students/:id`). Su historial
   se conserva y recibe un aviso; su teléfono deja de recibir la sección. Si usa el código otra vez, espera la aprobación.
+- Desempeño de un estudiante para su profesor (`GET …/teacher/sections/:id/students/:id`). En cada unidad, `locked` dice si está
+  bloqueada en el teléfono del estudiante, contando también los mazos que hizo o agregó, sin decir cuáles son. No llega si la
+  institución está suspendida. La regla (`src/sync/locked-units.ts`) es una copia de la del teléfono y debe ir igual.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
   Corregir una tarjeta que ya se preguntó en una evaluación no cambia esa pregunta ni sus notas.
@@ -36,8 +39,12 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
   salen en evaluaciones ni retos, y no se importan por CSV. Un mazo puede tener hasta 50 imágenes distintas.
 - Imágenes de las tarjetas: se suben con `POST /institutions/:id/images` (el archivo es el cuerpo, JPEG o PNG de hasta 1 MB y 2560
   píxeles por lado) y se descargan con `GET /images/:imageId`, solo quien puede ver un mazo que la usa o la tiene en una evaluación.
-  Se guardan en PostgreSQL sin la ubicación ni los demás datos ocultos de la foto. Hasta 300 imágenes y 50 MB entre los mazos de una
-  persona. Las que ninguna tarjeta usa se borran una vez al día, salvo las subidas en las últimas 24 horas.
+  Se guardan en PostgreSQL sin la ubicación ni los demás datos ocultos de la foto. Las que ninguna tarjeta usa se borran una vez al
+  día, salvo las subidas en las últimas 24 horas.
+- Topes por persona, contando todas sus instituciones y sus mazos propios: 200 mazos creados (`409 DECK_QUOTA`) y 100 MB de imágenes
+  (`409 IMAGE_QUOTA`). Quien ya los pase conserva y edita lo suyo, pero no agrega más. Al borrar un mazo o una tarjeta de imagen su
+  espacio queda libre enseguida. Además, se crean o copian hasta 60 mazos por hora y 300 por día, y se suben hasta 300 imágenes por
+  hora y 600 por día (`429`, con `Retry-After`): la aplicación guarda los borradores que no entren y los envía después.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
 - Lectura completa, aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
 - Evaluaciones del profesor sobre un mazo asignado a su sección, con una pregunta de cuatro opciones por tarjeta.
@@ -76,6 +83,7 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
   regla está en `docs/05_logica_fsrs.md` de memora-app. Al arrancar, el servidor agrega al catálogo las que falten en la base.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
   Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
+  Una tarjeta, un mazo, una opción o una evaluación de otra persona se rechazan con la misma respuesta que si no existieran.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
   `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
 
@@ -163,21 +171,23 @@ La primera vez:
 
 Después:
 
-- **Actualizar:** `git pull` y `deploy/publicar.sh`. Guarda una copia de la base antes, y si la versión nueva no arranca vuelve a
-  la anterior.
-- **Volver a otra versión:** `deploy/publicar.sh <commit de main>`.
+- **Actualizar:** `git pull` y `deploy/publicar.sh`. Guarda una copia de la base, le aplica las migraciones que falten y arranca la
+  versión nueva; si no arranca, vuelve a la anterior.
+- **Volver a otra versión:** `deploy/publicar.sh <commit de main>`. No deshace migraciones: la versión anterior funciona con la base
+  migrada.
 - **Copias:** quedan las 14 últimas diarias y las 14 últimas de antes de publicar en `~/backups/memora`, en el mismo servidor: no protegen si se pierde el servidor entero.
-  `deploy/restaurar.sh <archivo>` pone una en lugar de la base actual.
+  `deploy/restaurar.sh <archivo>` pone una en lugar de la base actual, con las migraciones de la versión en uso que le falten.
 - **Cambiar `api.env`** (por ejemplo, el correo): vuelve a ejecutar `deploy/publicar.sh`.
-- **Cambios en `db/schema.sql`:** la base publicada ya no se crea de nuevo, así que cada cambio tiene su propio SQL en
-  `db/migraciones`, en orden, y se aplica antes de publicar la versión que lo usa. Primero guarda una copia:
-
-  ```bash
-  deploy/respaldar.sh antes-de-migrar
-  docker exec -i memora-prod-db-1 psql -U memora -d memora -v ON_ERROR_STOP=1 < db/migraciones/001-mazos-propios.sql
-  ```
-
-  Una copia anterior a la migración la necesita otra vez después de `deploy/restaurar.sh`.
+- **Cambios en `db/schema.sql`:** la base publicada ya no se crea de nuevo, así que cada cambio lleva su migración, que se aplica sola
+  al publicar. `memora.schema_migration` guarda cuáles tiene cada base. Una migración nueva:
+  - Es `db/migraciones/NNN-nombre.sql`, con el número siguiente, y agrega su fila a `schema_migration` en `db/schema.sql`.
+  - Nombra las tablas con su esquema (`memora.deck`) y funciona también con la versión anterior de la API, que sigue en marcha
+    mientras se aplica y a la que se vuelve si la nueva falla.
+  - Solo puede llevar `BEGIN;` y `COMMIT;` al principio y al final, cada uno en su línea. Todas las que falten van en una sola
+    transacción: si una falla no queda ninguna, no se publica nada y sigue la versión anterior.
+  - Su `NNN-nombre.deshacer.sql`, si lo tiene, nunca se aplica solo. Para usarlo, primero se publica una versión que no traiga la
+    migración (con una que la traiga se aplicaría otra vez) y después se ejecuta a mano; borra también su fila del registro.
+- **Probar estos scripts:** `deploy/probar.sh` prueba el último commit con un proyecto desechable, sin tocar lo publicado.
 - **Herramienta interna** (abajo): `docker exec -it memora-prod-api-1 node dist/src/platform/main.js instituciones`.
 
 ## Suspender una institución o bloquear una cuenta

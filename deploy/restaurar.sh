@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Replaces the published database with a backup: restaurar.sh <file>. Saves the current one first.
+exclusive=1
 source "$(dirname "$0")/comun.sh"
 file="${1:?Uso: restaurar.sh <archivo.dump>}"
 [[ -f "$file" ]] || { echo "No existe $file" >&2; exit 1; }
@@ -13,7 +14,9 @@ trap 'rm -f "$script"' EXIT
 echo 'BEGIN; SET client_min_messages = warning; DROP SCHEMA IF EXISTS memora CASCADE;' > "$script"
 compose exec -T db pg_restore -f - < "$file" >> "$script" || { echo "La copia está dañada: no se cambió nada." >&2; exit 1; }
 grep -q '^CREATE TABLE memora.app_user ' "$script" || { echo "No es una copia de Memora: no se cambió nada." >&2; exit 1; }
-
+# The backup may be older than the version in use: the migrations it lacks go in the same transaction. If nothing has been
+# published yet, publicar.sh will apply them.
+[[ "$MEMORA_IMAGE" == none ]] || migrations "${MEMORA_IMAGE##*:}" >> "$script"
 echo 'COMMIT;' >> "$script"
 
 read -rp "Se reemplaza TODA la base por $(basename "$file"). Escribe «si» para seguir: " answer

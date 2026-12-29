@@ -70,6 +70,8 @@ my_attempt AS (
 )
 `;
 export const SCOPE = scopeOf(true);
+/** The same without the personal decks. */
+export const INSTITUTION_SCOPE = scopeOf(false);
 
 /** The caller is the author of the deck or the teacher of the section of the deck_endorsement row `t`. */
 const ENDORSEMENT_PARTY = `(EXISTS (SELECT 1 FROM deck d WHERE d.deck_id = t.deck_id AND d.author_id = $1)
