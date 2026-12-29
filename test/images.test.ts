@@ -2,7 +2,7 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
-import { deleteUnusedImages, PERSON_LIMITS } from '../src/images/usage.js';
+import { deleteUnusedImages, PERSON_MEGABYTES } from '../src/images/usage.js';
 import { inHours, type Row, setupAssessments } from './fixtures/assessments.js';
 import { exif, jpeg, png } from './fixtures/images.js';
 
@@ -74,7 +74,7 @@ describe('POST /institutions/:institutionId/images', () => {
     await t.query(`UPDATE institution SET status = 'active' WHERE institution_id = 1`);
   });
 
-  it('has a limit of images and space per person, also with several uploads at once', async () => {
+  it('has a limit of space per person, also with several uploads at once', async () => {
     const filled = (n: number, size: number) => t.query(
       `INSERT INTO card_image (owner_id, mime_type, width, height, sha256, data)
        SELECT 8, 'image/png', 1, 1, decode(md5($2::int || '-' || n), 'hex'), convert_to(repeat('x', $2::int), 'UTF8') FROM generate_series(1, $1) n`, [n, size]);
@@ -83,10 +83,7 @@ describe('POST /institutions/:institutionId/images', () => {
       const all = await Promise.all([1, 2, 3].map((n) => upload(t.ricardo, png({ shade: 5000 + n }))));
       return all.map((r) => r.body.error?.code ?? r.status).sort();
     };
-    await filled(PERSON_LIMITS.images - 1, 1);
-    expect(await uploads()).toEqual([201, 'IMAGE_QUOTA', 'IMAGE_QUOTA']);
-    await t.query('DELETE FROM card_image WHERE owner_id = 8');
-    await filled(PERSON_LIMITS.megabytes, 1024 * 1024 - 2);
+    await filled(PERSON_MEGABYTES, 1024 * 1024 - 1);
     expect(await uploads()).toEqual([201, 'IMAGE_QUOTA', 'IMAGE_QUOTA']);
     // What nobody used is about to be deleted: it stops counting.
     await t.query(`UPDATE card_image SET uploaded_at = uploaded_at - INTERVAL '2 days' WHERE owner_id = 8`);
@@ -94,11 +91,54 @@ describe('POST /institutions/:institutionId/images', () => {
     await t.query('DELETE FROM card_image WHERE owner_id = 8');
   });
 
+  it('gives the space back at once when the card, its image or the deck goes, and only then', async () => {
+    const { ricardo } = t;
+    const send = (method: 'post' | 'patch' | 'delete', path: string, body?: object) => t.send(method, `/me/decks${path}`, ricardo, body);
+    const fits = async () => {
+      const res = await upload(ricardo, png({ shade: 6000 }), '/me/images');
+      if (res.status === 201) await t.query('DELETE FROM card_image WHERE image_id = $1', [res.body.image.imageId]);
+      return res.body.error?.code ?? res.status;
+    };
+    const zone = { x: 0, y: 0, width: 0.5, height: 0.5, text: 'Caracas' };
+    const imageCard = (imageId: string) => ({ type: 'image_occlusion', front: 'Mapa', imageId, zones: [zone] });
+    const basic = { type: 'basic', front: 'A', back: 'B' };
+    const create = async (imageId: string) => (await send('post', '', { name: 'Mapas', cards: [imageCard(imageId), basic] })).body.deck as Row;
+
+    const small = await newImage(ricardo);
+    const [first, second, third] = [await newImage(ricardo), await newImage(ricardo), await newImage(ricardo)];
+    // Each of the three takes the whole space.
+    await t.query(`UPDATE card_image SET data = '' WHERE image_id = $1`, [small]);
+    await t.query(`UPDATE card_image SET data = convert_to(repeat('x', $2::int), 'UTF8') WHERE image_id = ANY($1)`, [[first, second, third], PERSON_MEGABYTES * 1024 * 1024]);
+    await t.query('UPDATE card_image SET uploaded_at = uploaded_at - INTERVAL \'2 days\' WHERE image_id = ANY($1)', [[second, third]]);
+    const deleted = await create(first);
+    expect(await fits()).toBe('IMAGE_QUOTA');
+    // Whoever is at the limit still edits what they have, but adds nothing.
+    const { cardId } = deleted.cards[0];
+    expect((await send('patch', `/${deleted.deckId}`, { cards: [{ cardId, ...imageCard(first), front: 'Otro' }] })).status).toBe(200);
+    expect((await send('patch', `/${deleted.deckId}`, { cards: [imageCard(second)] })).body.error.code).toBe('IMAGE_QUOTA');
+    expect((await send('delete', `/${deleted.deckId}`)).status).toBe(204);
+    expect(await fits()).toBe(201);
+
+    const changed = await create(second);
+    expect(await fits()).toBe('IMAGE_QUOTA');
+    expect((await send('patch', `/${changed.deckId}`, { cards: [{ cardId: changed.cards[0].cardId, ...imageCard(small) }] })).status).toBe(200);
+    expect(await fits()).toBe(201);
+    const [card] = (await send('patch', `/${changed.deckId}`, { cards: [imageCard(third)] })).body.deck.cards.slice(-1);
+    expect(await fits()).toBe('IMAGE_QUOTA');
+    expect((await send('patch', `/${changed.deckId}`, { deletedCardIds: [card.cardId] })).status).toBe(200);
+    expect(await fits()).toBe(201);
+    await send('delete', `/${changed.deckId}`);
+    await cleanLater();
+    expect(await t.query('SELECT 1 FROM card_image WHERE owner_id = 8')).toEqual([]);
+  });
+
   it('has a limit of requests per person', async () => {
     let now = Date.now();
     const app = createApp(t.ctx.config, t.ctx.pool, { now: () => now });
     const send = (token: string) => upload(token, 'x', undefined, app);
-    for (let i = 0; i < 120; i += 1) expect((await send(t.luis)).status).toBe(415);
+    for (let i = 0; i < 6; i += 1) {
+      expect(new Set((await Promise.all(Array.from({ length: 50 }, () => send(t.luis)))).map((r) => r.status))).toEqual(new Set([415]));
+    }
     expect((await send(t.luis)).status).toBe(429);
     expect((await send(t.carla)).status).toBe(415);
     now += 61 * 60_000;

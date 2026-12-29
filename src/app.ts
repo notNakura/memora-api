@@ -22,7 +22,7 @@ import { createSectionsService } from './sections/sections.service.js';
 import { academicRouter } from './academic/index.js';
 import { adminRouter } from './admin/index.js';
 import { assessmentsRouter } from './assessments/index.js';
-import { decksRouter } from './decks/index.js';
+import { createDeckLimiters, decksRouter } from './decks/index.js';
 import { teacherRouter } from './teacher/index.js';
 import { reportsRouter } from './reports/index.js';
 import { scopedRouter } from './scoping/index.js';
@@ -64,8 +64,8 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   });
   // These routers read their own larger bodies, once the session is checked (http/large-json.ts).
   app.use(syncRouter(auth, pool));
-  app.use(decksRouter({ auth, pool }));
   const rateLimits = deps.rateLimits ?? 'default';
+  app.use(decksRouter({ auth, pool, limits: createDeckLimiters(rateLimits, deps.now) }));
   app.use(imagesRouter({ auth, pool, limits: createImageLimiters(rateLimits, deps.now) }));
   app.use(express.json({ limit: '100kb' }));
 

@@ -157,7 +157,7 @@ describe('nobody else', () => {
         { table: 'error_report', op: 'insert', recordId: '-1', payload: { card_id: cardId, reason: 'inappropriate' } },
         ...attemptChanges({ assessmentId: diagnostic.assessment_id, questions: [] }).slice(0, 1),
       ]);
-      expect(results.map((r) => r.reason), who).toEqual(Array(5).fill(HIDDEN));
+      expect(results.map((r) => r.reason), who).toEqual([...Array(4).fill(HIDDEN), 'No tienes acceso a esa evaluación.']);
     }
 
     for (const [who, token] of Object.entries({ luis: t.luis, carla: t.carla, maria: t.maria, colleague: t.colleague })) {

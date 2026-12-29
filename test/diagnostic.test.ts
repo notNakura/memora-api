@@ -75,7 +75,7 @@ describe('the sample', () => {
     expect(own.questions).toHaveLength(10);
     expect(own.questions.every((q: Row) => q.card.deck_id === copy)).toBe(true);
     for (const token of [t.maria, t.carla]) expect(await received(token, copy)).toBeUndefined();
-    expect(await phone.present(t.carla, own, { answers: answersOf(3, true) })).toBe('Ese mazo ya no está disponible para ti.');
+    expect(await phone.present(t.carla, own, { answers: answersOf(3, true) })).toBe('No tienes acceso a esa evaluación.');
   });
 
   it('is made for the decks saved before it existed, once', async () => {

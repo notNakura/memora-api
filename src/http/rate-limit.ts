@@ -1,3 +1,4 @@
+import type { RequestHandler } from 'express';
 import { ApiError } from './errors.js';
 
 /**
@@ -52,6 +53,14 @@ export function createRateLimiter({ limit, windowMs }: RateLimit, now: () => num
 }
 
 export const noRateLimit: RateLimiter = { check() {}, hit() {}, release() {}, clear() {} };
+
+/** Counts each request of the signed-in person, unless one of the limiters refuses it. */
+export const countIn = (...limiters: RateLimiter[]): RequestHandler => (req, _res, next) => {
+  const key = String(req.userId);
+  for (const limiter of limiters) limiter.check(key);
+  for (const limiter of limiters) limiter.hit(key);
+  next();
+};
 
 function tooManyAttempts(retryAfter: number) {
   const minutes = Math.max(1, Math.ceil(retryAfter / 60));

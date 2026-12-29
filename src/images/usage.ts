@@ -7,14 +7,14 @@ import { ApiError } from '../http/errors.js';
 
 /** An upload waits this long for its card. */
 const UNUSED_HOURS = 24;
-/** Together, the decks of a person: about the space of 200 photos made smaller by the application. */
-export const PERSON_LIMITS = { images: 300, megabytes: 50 };
+/** Together, the images of the decks of a person, in all their institutions. */
+export const PERSON_MEGABYTES = 100;
 /** Different ones: whoever studies the deck downloads them all. */
 export const MAX_DECK_IMAGES = 50;
 
 const RECENT = `uploaded_at > LOCALTIMESTAMP - INTERVAL '${UNUSED_HOURS} hours'`;
 
-/** One at a time, so two uploads together do not go over the limits. Lock the deck before, never after. */
+/** One at a time, so two uploads together do not go over the limit. Lock the deck before, never after. */
 export const lockQuota = (client: PoolClient, userId: number) =>
   client.query(`SELECT pg_advisory_xact_lock(hashtext('card_image'), $1)`, [userId]);
 
@@ -24,16 +24,31 @@ export const lockQuota = (client: PoolClient, userId: number) =>
  */
 export async function assertQuota(client: PoolClient, userId: number) {
   const { rows } = await client.query<{ exceeded: boolean }>(
-    `SELECT count(*) > $2 OR sum(octet_length(i.data)) > $3 AS exceeded FROM card_image i
+    `SELECT sum(octet_length(i.data)) > $2 AS exceeded FROM card_image i
       WHERE (i.owner_id = $1 AND i.${RECENT}) OR i.image_id IN (
         SELECT c.image_id FROM card c JOIN deck d ON d.deck_id = c.deck_id
          WHERE d.author_id = $1 AND NOT d.is_deleted AND c.is_active AND c.image_id IS NOT NULL)`,
-    [userId, PERSON_LIMITS.images, PERSON_LIMITS.megabytes * 1024 * 1024],
+    [userId, PERSON_MEGABYTES * 1024 * 1024],
   );
   if (!rows[0].exceeded) return;
-  const { images, megabytes } = PERSON_LIMITS;
-  const message = `Tus mazos pueden tener hasta ${images} imágenes y ${megabytes} MB en total. Elimina tarjetas de imagen que ya no uses.`;
+  const message = `Tus mazos pueden tener hasta ${PERSON_MEGABYTES} MB de imágenes en total. Elimina tarjetas de imagen que ya no uses.`;
   throw new ApiError(409, 'IMAGE_QUOTA', message);
+}
+
+/**
+ * Call it after a change that may have taken these images out of the decks of their author, with the deck locked: those that
+ * are in none stop counting as recent uploads, so the space is free at once. The cleanup deletes them.
+ */
+export async function freeSpace(client: PoolClient, userId: number, imageIds: string[]) {
+  if (!imageIds.length) return;
+  await lockQuota(client, userId); // first, as an upload does: the same image may be arriving again
+  await client.query(
+    `UPDATE card_image i SET uploaded_at = LOCALTIMESTAMP - INTERVAL '${UNUSED_HOURS} hours'
+      WHERE i.image_id = ANY($2) AND i.owner_id = $1 AND i.${RECENT} AND NOT EXISTS (
+        SELECT 1 FROM card c JOIN deck d ON d.deck_id = c.deck_id
+         WHERE c.image_id = i.image_id AND c.is_active AND d.author_id = $1 AND NOT d.is_deleted)`,
+    [userId, imageIds],
+  );
 }
 
 /** Call it after saving the cards of a deck, locked before: its own limit and the one of its author. */
