@@ -154,6 +154,20 @@ async function studiableCards(client: PoolClient, userId: number, changes: Chang
   return new Set(rows.map((r) => r.card_id));
 }
 
+/**
+ * An option of another deck answers the same as one that does not exist. Not only the options the card has now: the ones it
+ * had when an assessment asked it are in a copy of the same deck (keepAskedCards), and an offline phone may choose them.
+ */
+async function assertOptionOfDeck(client: PoolClient, { selected_option_id, card_id }: Record<string, unknown>) {
+  if (selected_option_id == null) return;
+  await assertOwnRow(
+    client,
+    `SELECT 1 FROM card_option o JOIN card chosen ON chosen.card_id = o.card_id JOIN card c ON c.deck_id = chosen.deck_id
+      WHERE o.option_id = $1 AND c.card_id = $2`,
+    [selected_option_id, card_id],
+  );
+}
+
 /** What the changes leave to settle once, when the whole batch is in. */
 type Pushed = PushedCards & { streaks: Map<number, Streak> };
 type Outcome = { status: 'applied' | 'duplicate'; conflict?: true; serverId?: number };
@@ -219,7 +233,10 @@ async function applyChange(
         userId,
       ]);
       const status = await insertOnce(client, table, payload);
-      if (status === 'applied') assertStudiable();
+      if (status === 'applied') {
+        assertStudiable();
+        await assertOptionOfDeck(client, payload);
+      }
       return { status };
     }
 
@@ -356,7 +373,11 @@ export async function pushChanges(pool: Pool, userId: number, device: string, ch
         await client.query('ROLLBACK TO SAVEPOINT change');
         const code = (err as { code?: string }).code;
         if (err instanceof Rejected) results.push({ id: change.id, status: 'rejected', reason: err.message });
-        else if (code && DATA_ERRORS[code]) results.push({ id: change.id, status: 'rejected', reason: DATA_ERRORS[code] });
+        else if (code && DATA_ERRORS[code]) {
+          // A card that does not exist fails before assertStudiable: it answers the same as another person's.
+          const unknownCard = code === '23503' && 'card_id' in change.payload && !studiable.has(Number(change.payload.card_id));
+          results.push({ id: change.id, status: 'rejected', reason: unknownCard ? REASONS.deckNotVisible : DATA_ERRORS[code] });
+        }
         else throw err;
       }
     }

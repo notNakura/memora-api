@@ -36,8 +36,12 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
   salen en evaluaciones ni retos, y no se importan por CSV. Un mazo puede tener hasta 50 imágenes distintas.
 - Imágenes de las tarjetas: se suben con `POST /institutions/:id/images` (el archivo es el cuerpo, JPEG o PNG de hasta 1 MB y 2560
   píxeles por lado) y se descargan con `GET /images/:imageId`, solo quien puede ver un mazo que la usa o la tiene en una evaluación.
-  Se guardan en PostgreSQL sin la ubicación ni los demás datos ocultos de la foto. Hasta 300 imágenes y 50 MB entre los mazos de una
-  persona. Las que ninguna tarjeta usa se borran una vez al día, salvo las subidas en las últimas 24 horas.
+  Se guardan en PostgreSQL sin la ubicación ni los demás datos ocultos de la foto. Las que ninguna tarjeta usa se borran una vez al
+  día, salvo las subidas en las últimas 24 horas.
+- Topes por persona, contando todas sus instituciones y sus mazos propios: 200 mazos creados (`409 DECK_QUOTA`) y 100 MB de imágenes
+  (`409 IMAGE_QUOTA`). Quien ya los pase conserva y edita lo suyo, pero no agrega más. Al borrar un mazo o una tarjeta de imagen su
+  espacio queda libre enseguida. Además, se crean o copian hasta 60 mazos por hora y 300 por día, y se suben hasta 300 imágenes por
+  hora y 600 por día (`429`, con `Retry-After`): la aplicación guarda los borradores que no entren y los envía después.
 - Catálogo con búsqueda, detalle y copia de los mazos que la persona puede ver.
 - Lectura completa, aval de los mazos de estudiantes y asignación de mazos a una sección, con fecha de examen.
 - Evaluaciones del profesor sobre un mazo asignado a su sección, con una pregunta de cuatro opciones por tarjeta.
@@ -71,6 +75,7 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
   regla está en `docs/05_logica_fsrs.md` de memora-app. Al arrancar, el servidor agrega al catálogo las que falten en la base.
 - Sincronización con la copia local del teléfono (`/sync/pull` y `/sync/push`).
   Solo se acepta el progreso en tarjetas que la persona pudo ver; lo estudiado sin conexión antes de perder el mazo cuenta.
+  Una tarjeta, un mazo, una opción o una evaluación de otra persona se rechazan con la misma respuesta que si no existieran.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
   `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
 

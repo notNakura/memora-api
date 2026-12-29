@@ -24,7 +24,7 @@ const assertDate = (value: unknown) => {
 async function assertDiagnostic(client: PoolClient, assessmentId: unknown, userId: number) {
   const { rows } = await client.query<{ card_id: number }>('SELECT card_id FROM question WHERE assessment_id = $1', [assessmentId]);
   const { rowCount } = await client.query(STUDIABLE_CARDS, [userId, rows.map((r) => r.card_id)]);
-  if (!rowCount) reject(REASONS.deckNotVisible);
+  if (!rowCount) reject(REASONS.noAccess); // the same as one that does not exist
   const taken = await client.query(
     `SELECT 1 FROM attempt t JOIN assessment a ON a.assessment_id = t.assessment_id AND a.type = 'diagnostic'
       WHERE t.student_id = $1 AND a.deck_id = (SELECT deck_id FROM assessment WHERE assessment_id = $2) LIMIT 1`,

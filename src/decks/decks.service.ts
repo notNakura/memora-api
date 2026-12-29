@@ -6,7 +6,7 @@ import { audit } from '../audit/audit.js';
 import { withTransaction } from '../db.js';
 import { ApiError } from '../http/errors.js';
 import { lockUsableImages } from '../images/images.service.js';
-import { assertImageLimits } from '../images/usage.js';
+import { assertImageLimits, freeSpace } from '../images/usage.js';
 import { closeCardReports } from '../reports/notices.js';
 import type { InstitutionScope } from '../scoping/index.js';
 import { keepAskedCards } from './asked-cards.js';
@@ -54,6 +54,21 @@ const invalid = (...errors: [string, string][]) =>
   new ApiError(400, 'VALIDATION', 'Revisa los datos marcados.', Object.fromEntries(errors));
 /** Same answer for a missing deck, another author's deck and a deck of another institution. */
 const deckNotFound = () => new ApiError(404, 'DECK_NOT_FOUND', 'No encontramos ese mazo entre los tuyos.');
+
+/** Not deleted, in all their institutions and out of them. */
+export const PERSON_DECKS = 200;
+
+/** Call it before adding a deck. One at a time per person, so two together do not go over the limit. */
+async function assertDeckQuota(client: PoolClient, userId: number) {
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('deck'), $1)`, [userId]);
+  const { rows } = await client.query<{ decks: number }>(
+    'SELECT count(*)::int AS decks FROM deck WHERE author_id = $1 AND NOT is_deleted',
+    [userId],
+  );
+  if (rows[0].decks < PERSON_DECKS) return;
+  const message = `Puedes tener hasta ${PERSON_DECKS} mazos creados entre todas tus instituciones. Elimina alguno que ya no uses para agregar otro.`;
+  throw new ApiError(409, 'DECK_QUOTA', message);
+}
 
 /** Same answer for a missing deck and one the caller cannot see. */
 export const deckNotVisible = () => new ApiError(404, 'DECK_NOT_FOUND', 'No encontramos ese mazo.');
@@ -300,6 +315,7 @@ async function copyCards(client: PoolClient, authorId: number, fromDeckId: numbe
 async function insertDeck(client: PoolClient, userId: number, input: NewDeck | PersonalDeck) {
   const { subjectId, clientId, name, description, visibility, cards } = input;
   assertCanShare(subjectId, visibility);
+  await assertDeckQuota(client, userId);
   await assertUnits(client, subjectId, cards);
   await assertImages(client, userId, cards);
   const { rows } = await client.query<{ deck_id: number }>(
@@ -356,7 +372,9 @@ export function createDecksService(pool: Pool) {
         deck: await loadDeck(client, await insert(client)),
       }));
     } catch (err) {
-      const lostRace = clientId && (err as { constraint?: string }).constraint === CLIENT_ID_KEY;
+      // The other one may have made the last deck they can have.
+      const { constraint, code } = err as { constraint?: string; code?: string };
+      const lostRace = clientId && (constraint === CLIENT_ID_KEY || code === 'DECK_QUOTA');
       const winner = lostRace && (await findCreated(actor, clientId, sourceDeckId));
       if (winner) return winner;
       throw err;
@@ -403,6 +421,7 @@ export function createDecksService(pool: Pool) {
         if (source[0].is_hidden) {
           throw new ApiError(409, 'DECK_HIDDEN', 'Un administrador ocultó este mazo: no se puede copiar.');
         }
+        await assertDeckQuota(client, actor.userId);
         const { rows } = await client.query<{ deck_id: number }>(
           `INSERT INTO deck (author_id, subject_id, source_deck_id, client_id, name, description, visibility)
            SELECT $1, subject_id, deck_id, $3, name, description, 'private' FROM deck WHERE deck_id = $2
@@ -444,8 +463,10 @@ export function createDecksService(pool: Pool) {
           await deactivateCards(client, actor, deckId, patch.deletedCardIds);
           await closeCardReports(client, patch.deletedCardIds, { ...closing, resolution: 'La tarjeta se eliminó del mazo.' });
         }
+        const images = deck.cards.flatMap((c) => c.imageId ?? []);
+        await freeSpace(client, actor.userId, images);
         // Whoever is over the limits can still save anything else.
-        if (cards.some((c) => c.imageId)) await assertImageLimits(client, actor.userId, deckId);
+        if (cards.some((c) => c.imageId && !images.includes(c.imageId))) await assertImageLimits(client, actor.userId, deckId);
         await completeDeckOptions(client, deckId); // the cards that were not sent
         await refreshDiagnostic(client, deckId);
         await visibilityChanged(client, deckId, deck.visibility, visibility);
@@ -458,7 +479,11 @@ export function createDecksService(pool: Pool) {
         await assertNotAssigned(client, deckId, 'eliminarse');
         await client.query('UPDATE deck SET is_deleted = TRUE, updated_at = LOCALTIMESTAMP WHERE deck_id = $1', [deckId]);
         // Also the cards hidden by the moderation, which loadDeck leaves out.
-        const { rows } = await client.query<{ card_id: number }>('SELECT card_id FROM card WHERE deck_id = $1', [deckId]);
+        const { rows } = await client.query<{ card_id: number; image_id: string | null }>(
+          'SELECT card_id, image_id FROM card WHERE deck_id = $1',
+          [deckId],
+        );
+        await freeSpace(client, actor.userId, rows.flatMap((r) => r.image_id ?? []));
         await closeCardReports(client, rows.map((r) => r.card_id), {
           status: 'fixed',
           reviewerId: actor.userId,

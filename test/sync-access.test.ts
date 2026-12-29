@@ -371,6 +371,62 @@ describe('progress made offline before asking to join again', () => {
   });
 });
 
+describe('an id of somebody else', () => {
+  const MISSING = 2_000_000_000;
+  const optionOf = async (cardId: number) =>
+    (await q(`INSERT INTO card_option (card_id, text, is_correct) VALUES ($1, 'R', TRUE) RETURNING option_id`, [cardId]))[0].option_id as number;
+
+  it('answers the same as one that does not exist: cards, decks, assessments and options', async () => {
+    const student = await newStudent();
+    const foreign = await newDeck(2, 'institution', foreignSubject);
+    const own = await newDeck(student.id, 'private');
+    const option = await optionOf(foreign.cardId);
+    await newAssessment(foreign.deckId, 'published', foreign.cardId);
+    const [{ assessment_id: exam }] = await q(`UPDATE assessment SET section_id = $2 WHERE deck_id = $1 RETURNING assessment_id`, [foreign.deckId, section2]);
+    const [{ assessment_id: diagnostic }] = await q(
+      `INSERT INTO assessment (deck_id, type, status, title) VALUES ($1, 'diagnostic', 'published', 'Diagnóstica') RETURNING assessment_id`, [foreign.deckId]);
+    await q('INSERT INTO question (assessment_id, card_id, position) VALUES ($1, $2, 1)', [diagnostic, foreign.cardId]);
+
+    const about = ({ card, deck, assessment, chosen }: { card: number; deck: number; assessment: number; chosen: number }) => {
+      const challenge_id = randomUUID();
+      return [
+        { table: 'challenge', payload: { challenge_id } },
+        { table: 'challenge_card', payload: { challenge_id, card_id: card, confirmed: true } },
+        { table: 'challenge_card', payload: { challenge_id, card_id: card, selected_option_id: MISSING, confirmed: true } },
+        { table: 'challenge_card', payload: { challenge_id, card_id: own.cardId, selected_option_id: chosen, confirmed: true } },
+        { table: 'card_state', payload: { card_id: card, status: 'review', stability: 3, difficulty: 5 } },
+        { table: 'card_state', op: 'update', payload: { card_id: card, status: 'inventado' } },
+        review(card),
+        review(card, { rating: 9 }),
+        review(card, { challenge_id: randomUUID() }),
+        { table: 'error_report', payload: { card_id: card, reason: 'wrong_answer', reported_at: '2026-12-01T10:00:00Z' } },
+        { table: 'deck_subscription', payload: { deck_id: deck } },
+        { table: 'deck_subscription', op: 'update', payload: { deck_id: deck, exam_date: '2027-01-10' } },
+        { table: 'deck_subscription', op: 'delete', payload: { deck_id: deck } },
+        ...[1, 2].map((attempt_number) => ({
+          table: 'attempt', payload: { attempt_id: randomUUID(), assessment_id: assessment, attempt_number, started_at: '2026-12-01T10:00:00Z' },
+        })),
+      ];
+    };
+    const missing = await push(student, about({ card: MISSING, deck: MISSING, assessment: MISSING, chosen: MISSING }));
+    expect(missing.map((r) => r.status)).toEqual(['applied', ...Array(11).fill('rejected'), 'applied', 'rejected', 'rejected']);
+    for (const assessment of [exam, diagnostic]) {
+      expect(await push(student, about({ card: foreign.cardId, deck: foreign.deckId, assessment, chosen: option }))).toEqual(missing);
+    }
+  });
+
+  it('still takes the option chosen offline that an edit left in the copy an assessment keeps', async () => {
+    const student = await newStudent();
+    const own = await newDeck(student.id, 'private');
+    const [{ card_id: copy }] = await q(`INSERT INTO card (deck_id, front, back, is_active) VALUES ($1, 'P', 'R', FALSE) RETURNING card_id`, [own.deckId]);
+    const challenge_id = randomUUID();
+    expect(await push(student, [
+      { table: 'challenge', payload: { challenge_id } },
+      { table: 'challenge_card', payload: { challenge_id, card_id: own.cardId, selected_option_id: await optionOf(copy), confirmed: true } },
+    ])).toEqual(Array(2).fill({ status: 'applied' }));
+  });
+});
+
 describe('large bodies', () => {
   const routes = [
     ['post', '/sync/push', 'application/json'],

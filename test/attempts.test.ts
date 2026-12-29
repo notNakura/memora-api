@@ -197,11 +197,10 @@ describe('a diagnostic', () => {
     };
     const [hidden, shared, open] = await Promise.all(['private', 'section', 'institution'].map(diagnosticOf));
     const answers = answersOf(4, true);
-    const NOT_VISIBLE = 'Ese mazo ya no está disponible para ti.';
-    expect(await phone.present(t.luis, hidden, { answers })).toBe(NOT_VISIBLE);
+    expect(await phone.present(t.luis, hidden, { answers })).toBe(NO_ACCESS);
     expect(await phone.present(t.luis, shared, { answers })).toBe('applied');
     expect(await phone.present(t.colleague, open, { answers })).toBe('applied');
-    for (const exam of [hidden, shared, open]) expect(await phone.present(t.outsider, exam, { answers })).toBe(NOT_VISIBLE);
+    for (const exam of [hidden, shared, open]) expect(await phone.present(t.outsider, exam, { answers })).toBe(NO_ACCESS);
     const sources = await t.query(`SELECT DISTINCT source, rating FROM review_log WHERE card_id = $1`, [shared.questions[0].card_id]);
     expect(sources).toEqual([{ source: 'diagnostic', rating: 3 }]);
   });

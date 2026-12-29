@@ -5,29 +5,30 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import { requireAuth, requireCompleteProfile } from '../auth/auth.routes.js';
 import type { AuthService } from '../auth/auth.service.js';
-import { createRateLimiter, noRateLimit, type RateLimit, type RateLimiter } from '../http/rate-limit.js';
+import { countIn, createRateLimiter, noRateLimit, type RateLimit, type RateLimiter } from '../http/rate-limit.js';
 import { createScoping } from '../scoping/index.js';
 import { createImagesService, imageNotFound } from './images.service.js';
 
 const MINUTE = 60_000;
-/** Enough to publish two full decks in an hour, and to download every image of a new phone. */
+/**
+ * Enough to publish six full decks in an hour, to fill the space of a person in a day, and to download every image of a new
+ * phone. The one of the day is for whoever uploads and deletes without end: the deleted ones stay until the daily cleanup.
+ */
 export const IMAGE_RATE_LIMITS = {
-  uploadsPerUser: { limit: 120, windowMs: 60 * MINUTE },
+  uploadsPerUser: { limit: 300, windowMs: 60 * MINUTE },
+  dailyUploadsPerUser: { limit: 600, windowMs: 24 * 60 * MINUTE },
   downloadsPerUser: { limit: 1000, windowMs: 15 * MINUTE },
 } satisfies Record<string, RateLimit>;
 type ImageLimiters = Record<keyof typeof IMAGE_RATE_LIMITS, RateLimiter>;
 
 export function createImageLimiters(mode: 'default' | 'off', now?: () => number): ImageLimiters {
   const make = (l: RateLimit) => (mode === 'off' ? noRateLimit : createRateLimiter(l, now));
-  return { uploadsPerUser: make(IMAGE_RATE_LIMITS.uploadsPerUser), downloadsPerUser: make(IMAGE_RATE_LIMITS.downloadsPerUser) };
+  return {
+    uploadsPerUser: make(IMAGE_RATE_LIMITS.uploadsPerUser),
+    dailyUploadsPerUser: make(IMAGE_RATE_LIMITS.dailyUploadsPerUser),
+    downloadsPerUser: make(IMAGE_RATE_LIMITS.downloadsPerUser),
+  };
 }
-
-const countIn = (limiter: RateLimiter): RequestHandler => (req, _res, next) => {
-  const key = String(req.userId);
-  limiter.check(key);
-  limiter.hit(key);
-  next();
-};
 
 type Deps = { auth: AuthService; pool: Pool; limits: ImageLimiters };
 
@@ -38,7 +39,7 @@ export function imagesRouter({ auth, pool, limits }: Deps): Router {
   const images = createImagesService(pool);
 
   const upload: RequestHandler[] = [
-    countIn(limits.uploadsPerUser),
+    countIn(limits.uploadsPerUser, limits.dailyUploadsPerUser),
     // Any Content-Type: what counts is what the file is.
     express.raw({ type: () => true, limit: '1mb' }),
     async (req, res) => {

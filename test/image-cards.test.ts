@@ -1,6 +1,6 @@
 // Image cards with covered zones in the deck editor (RF-05). The images alone: test/images.test.ts.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { deleteUnusedImages, MAX_DECK_IMAGES, PERSON_LIMITS } from '../src/images/usage.js';
+import { deleteUnusedImages, MAX_DECK_IMAGES, PERSON_MEGABYTES } from '../src/images/usage.js';
 import { ASSESSMENTS, inHours, type Row, setupAssessments } from './fixtures/assessments.js';
 import { png } from './fixtures/images.js';
 
@@ -190,8 +190,8 @@ describe('the rest of the application', () => {
 
     await t.query(
       `INSERT INTO card_image (owner_id, mime_type, width, height, sha256, data)
-       SELECT 3, 'image/png', 1, 1, decode(md5('person' || n), 'hex'), '\\x00' FROM generate_series(1, $1::int) n`,
-      [PERSON_LIMITS.images - MAX_DECK_IMAGES],
+       SELECT 3, 'image/png', 1, 1, decode(md5('person' || n), 'hex'), convert_to(repeat('x', 1024 * 1024), 'UTF8') FROM generate_series(1, $1::int) n`,
+      [PERSON_MEGABYTES],
     );
     const copy = await t.send('post', `${DECKS}/${deck.deckId}/copy`, t.luis);
     expect([copy.status, copy.body.error.code]).toEqual([409, 'IMAGE_QUOTA']);
