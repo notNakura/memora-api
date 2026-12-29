@@ -1,6 +1,6 @@
 -- Mazos propios: un mazo puede no tener materia, y entonces es solo de su autor (memora-app#149).
 -- No cambia ninguna fila. Va en una transacción: si se corta, la base queda como estaba. Se puede repetir.
--- La versión anterior de la API funciona con la base migrada, así que se aplica antes de publicar la nueva.
+-- La versión anterior de la API funciona con la base migrada, así que deploy/publicar.sh la aplica antes de arrancar la nueva.
 BEGIN;
 -- Si otra operación tiene la tabla ocupada, falla en 5 segundos en vez de dejar a la API esperando.
 SET LOCAL lock_timeout = '5s';

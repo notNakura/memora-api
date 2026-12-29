@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Publishes a commit of the API: publicar.sh [commit]   (origin/main by default; an earlier commit goes back to it).
+exclusive=1
 source "$(dirname "$0")/comun.sh"
 for file in api.env db.env; do
   [[ -f "$MEMORA_CONFIG/$file" ]] || { echo "Falta $MEMORA_CONFIG/$file (README, «Publicar»)." >&2; exit 1; }
@@ -13,8 +14,14 @@ trap 'rm -rf "$source"' EXIT
 # Readable by the user of the container.
 (umask 022; git -C "$DEPLOY/.." archive "$commit" | tar -x -C "$source")
 previous="$MEMORA_IMAGE"
-MEMORA_IMAGE="memora-api:${commit:0:12}"
-docker build -q -t "$MEMORA_IMAGE" -f "$DEPLOY/Dockerfile" "$source"
+# Before the build, so that a wrong migration is known at once.
+echo 'BEGIN;' > "$source/migrations.sql"
+migrations "$commit" >> "$source/migrations.sql"
+echo 'COMMIT;' >> "$source/migrations.sql"
+MEMORA_IMAGE="$IMAGES:${commit:0:12}"
+# The label is of this project, so that the cleaning below leaves the builds of the others alone.
+sed "s/memora-api=build/memora-api=$IMAGES/" "$DEPLOY/Dockerfile" > "$source/Dockerfile"
+docker build -q -t "$MEMORA_IMAGE" "$source"
 
 compose up -d --wait db
 if [[ "$(sql -Atc "SELECT to_regnamespace('memora') IS NULL")" == t ]]; then
@@ -27,6 +34,11 @@ if [[ "$(sql -Atc "SELECT to_regnamespace('memora') IS NULL")" == t ]]; then
 else
   "$DEPLOY/respaldar.sh" antes-de-publicar
 fi
+# The API in use keeps running meanwhile, and goes on with the migrated database if the new one does not start.
+sql < "$source/migrations.sql" || {
+  echo "No se publicó: sigue la versión anterior. Las migraciones se guardan todas o ninguna: no hay nada a medias." >&2
+  exit 1
+}
 
 # /health does not ask the database, so a wrong password in api.env would go unnoticed.
 answers() {
@@ -48,6 +60,6 @@ if ! answers; then
 fi
 echo "$MEMORA_IMAGE" > "$MEMORA_CONFIG/version"
 # Only this version and the previous one are kept, without what the builds leave behind.
-docker images memora-api --format '{{.Repository}}:{{.Tag}}' | grep -vxF -e "$MEMORA_IMAGE" -e "$previous" | xargs -r docker rmi >/dev/null || true
-docker image prune -f --filter label=memora-api=build >/dev/null || true
+docker images "$IMAGES" --format '{{.Repository}}:{{.Tag}}' | grep -vxF -e "$MEMORA_IMAGE" -e "$previous" | xargs -r docker rmi >/dev/null || true
+docker image prune -f --filter label=memora-api="$IMAGES" >/dev/null || true
 echo "Publicada: $MEMORA_IMAGE"
