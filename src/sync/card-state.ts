@@ -232,7 +232,8 @@ async function saveStates(client: PoolClient, studentId: number, states: Map<num
 
 /**
  * One leech_alert per card for the author of its deck, however many students fail it. Only when the student can see
- * the deck or got it in an assessment, so nobody can send alerts to strangers.
+ * the deck or got it in an assessment, so nobody can send alerts to strangers. Not for a personal deck: the alert opens
+ * the reports of an institution, and its author already has is_leech in the card.
  */
 async function alertAuthors(client: PoolClient, studentId: number, cardIds: number[]) {
   // Two students can reach the limit at once: the second one waits here and then finds the alert.
@@ -243,7 +244,7 @@ async function alertAuthors(client: PoolClient, studentId: number, cardIds: numb
             'La tarjeta «' || ${shortFront('c')} || '» del mazo ' || left(d.name, 80) || ' se falla con frecuencia.',
             'reportes?tarjeta=' || c.card_id
        FROM card c
-       JOIN deck d ON d.deck_id = c.deck_id AND NOT d.is_deleted
+       JOIN deck d ON d.deck_id = c.deck_id AND NOT d.is_deleted AND d.subject_id IS NOT NULL
       WHERE c.card_id = ANY($2)
         AND (c.deck_id IN (SELECT deck_id FROM visible_deck) OR c.deck_id IN (SELECT deck_id FROM all_deck))
         AND NOT EXISTS (SELECT 1 FROM notification n

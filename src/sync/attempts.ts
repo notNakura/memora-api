@@ -48,7 +48,7 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
     `SELECT a.status <> 'draft' AND (a.type = 'diagnostic' OR EXISTS (
                SELECT 1 FROM enrollment e
                 WHERE e.section_id = a.section_id AND e.student_id = $2 AND e.status = 'active')) AS allowed,
-            a.type = 'diagnostic' AS diagnostic, i.status = 'suspended' AS suspended,
+            a.type = 'diagnostic' AS diagnostic, COALESCE(i.status = 'suspended', FALSE) AS suspended,
             COALESCE($3::timestamp < a.opens_at - ${CLOCK_TOLERANCE}, FALSE) AS early,
             a.closes_at IS NOT NULL AND $3::timestamp >= GREATEST(a.closes_at, x.new_closes_at) AS late,
             a.allows_retake AND EXISTS (
@@ -59,9 +59,9 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
             ) AS retake
        FROM assessment a
        JOIN deck d ON d.deck_id = a.deck_id
-       JOIN subject s ON s.subject_id = d.subject_id
-       JOIN area ar ON ar.area_id = s.area_id
-       JOIN institution i ON i.institution_id = ar.institution_id
+       LEFT JOIN subject s ON s.subject_id = d.subject_id -- a personal deck has none
+       LEFT JOIN area ar ON ar.area_id = s.area_id
+       LEFT JOIN institution i ON i.institution_id = ar.institution_id
        LEFT JOIN assessment_exception x ON x.assessment_id = a.assessment_id AND x.student_id = $2
       WHERE a.assessment_id = $1
         FOR KEY SHARE OF a`, // waits for a teacher who is changing it, and then reads the change

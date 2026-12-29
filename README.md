@@ -26,6 +26,11 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
 - Creación, edición y eliminación de mazos y tarjetas, con visibilidad privada, de sección o de institución.
   Al guardar, a las tarjetas de pregunta y de completar se les agregan las opciones que falten para tener cuatro.
   Corregir una tarjeta que ya se preguntó en una evaluación no cambia esa pregunta ni sus notas.
+- Mazos propios (`POST /me/decks`, `PATCH` y `DELETE /me/decks/:deckId`, y `POST /me/images` para sus fotos): no tienen materia ni
+  institución, así que los crea y repasa cualquier cuenta con el perfil completo, también sin ninguna sección. Solo los ve su autor:
+  no se publican, no se asignan, no se reportan y no llevan unidades. Las rutas de una institución nunca los muestran.
+  Llegan al teléfono con `GET /sync/pull?personalDecks=true`; sin ese parámetro no viaja nada de ellos, porque la aplicación hasta la
+  versión 2 no admite un mazo sin materia y su descarga fallaría entera.
 - Tarjetas de imagen con zonas tapadas: una imagen y de 1 a 20 zonas, en proporción a ella y con su texto. Se califican como una sola
   tarjeta; quien quiera repasar cada zona por separado crea una tarjeta por zona con la misma imagen. No llevan opciones, así que no
   salen en evaluaciones ni retos, y no se importan por CSV. Un mazo puede tener hasta 50 imágenes distintas.
@@ -69,7 +74,7 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
   El estado de cada tarjeta se calcula en el servidor con FSRS a partir de todo su historial de repasos; las reglas de
   `src/sync/fsrs.ts` son una copia de las del teléfono y deben ir iguales.
 
-Cada consulta se limita a la institución activa y al rol de quien la hace.
+Cada consulta se limita a la institución activa y al rol de quien la hace, salvo los mazos propios, que se limitan a su autor.
 
 ## Cómo ejecutarlo
 
@@ -159,8 +164,15 @@ Después:
 - **Copias:** quedan las 14 últimas diarias y las 14 últimas de antes de publicar en `~/backups/memora`, en el mismo servidor: no protegen si se pierde el servidor entero.
   `deploy/restaurar.sh <archivo>` pone una en lugar de la base actual.
 - **Cambiar `api.env`** (por ejemplo, el correo): vuelve a ejecutar `deploy/publicar.sh`.
-- **Cambios en `db/schema.sql`:** la base publicada ya no se crea de nuevo, así que cada cambio necesita su propio SQL,
-  aplicado antes de publicar la versión que lo usa.
+- **Cambios en `db/schema.sql`:** la base publicada ya no se crea de nuevo, así que cada cambio tiene su propio SQL en
+  `db/migraciones`, en orden, y se aplica antes de publicar la versión que lo usa. Primero guarda una copia:
+
+  ```bash
+  deploy/respaldar.sh antes-de-migrar
+  docker exec -i memora-prod-db-1 psql -U memora -d memora -v ON_ERROR_STOP=1 < db/migraciones/001-mazos-propios.sql
+  ```
+
+  Una copia anterior a la migración la necesita otra vez después de `deploy/restaurar.sh`.
 - **Herramienta interna** (abajo): `docker exec -it memora-prod-api-1 node dist/src/platform/main.js instituciones`.
 
 ## Suspender una institución o bloquear una cuenta

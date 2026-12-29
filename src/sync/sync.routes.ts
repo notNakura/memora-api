@@ -16,6 +16,8 @@ const pullSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d{1,6})?$/, 'El cursor de sincronización no es válido.')
     .optional(),
+  /** Sent by the applications whose database admits a deck without a subject (src/sync/pull.ts). */
+  personalDecks: z.enum(['true', 'false'], 'Indica si quieres recibir tus mazos propios.').optional(),
 });
 
 const pushSchema = z.object({
@@ -46,12 +48,12 @@ export function syncRouter(auth: AuthService, pool: Pool): Router {
   const allowed = requireCompleteProfile(auth);
 
   router.get('/sync/pull', ...allowed, async (req, res) => {
-    const { since } = parseBody(pullSchema, { since: req.query.since });
+    const { since, personalDecks } = parseBody(pullSchema, req.query);
     // Without them the download is still worth it; the next one tries again.
     await notifyClosing(pool, req.userId!).catch((err) => console.error('Closing notices failed:', err));
     // For whoever met a badge without sending anything: before badges existed, or because their decks changed.
     await awardBadges(pool, req.userId!).catch((err) => console.error('Badges failed:', err));
-    res.json(await pullChanges(pool, req.userId!, since ?? null));
+    res.json(await pullChanges(pool, req.userId!, since ?? null, { personalDecks: personalDecks === 'true' }));
   });
 
   // Up to 500 changes per batch.

@@ -25,7 +25,8 @@ export async function addMissingBadges(pool: Pool) {
 
 /**
  * What the person $1 studies, the same decks as the daily queue of the phone: own, added or assigned to a section where
- * they are enrolled, while they can see them and the institution is not suspended.
+ * they are enrolled, while they can see them and the institution is not suspended. Personal decks are left out because
+ * this only serves to count units, and they have none.
  */
 const STUDIED_DECKS = `${VISIBLE_DECKS},
 studied_deck AS (
