@@ -524,6 +524,17 @@ CREATE TRIGGER tr_check_section_capacity
 BEFORE INSERT OR UPDATE OF status ON enrollment
 FOR EACH ROW EXECUTE FUNCTION check_section_capacity();
 
+-- ---------------------------------------------------------------------
+-- 8. Migraciones de db/migraciones que esta estructura ya incluye
+-- ---------------------------------------------------------------------
+-- deploy/publicar.sh aplica a la base publicada las que no estén aquí. Una migración nueva agrega su fila.
+CREATE TABLE schema_migration (
+    name        VARCHAR(80)  PRIMARY KEY,
+    applied_at  TIMESTAMP    NOT NULL DEFAULT LOCALTIMESTAMP
+);
+INSERT INTO schema_migration (name) VALUES
+ ('001-mazos-propios');
+
 -- =====================================================================
 -- DATOS DE EJEMPLO (coherentes con las pantallas; nombres ficticios)
 -- =====================================================================

@@ -1,5 +1,5 @@
 // The scripts of db/migraciones on a database made before them: they change no row, can be repeated and cut halfway.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createTestContext } from './helpers.js';
 
@@ -28,6 +28,18 @@ const definition = async () => {
   return { nullable: columns[0].is_nullable, rules };
 };
 const decks = async () => (await ctx.pool.query('SELECT to_jsonb(d) AS row, xmin::text FROM deck d ORDER BY deck_id')).rows;
+
+it('schema.sql records every migration, so that a new database does not repeat them', async () => {
+  const files = readdirSync(new URL('../db/migraciones/', import.meta.url)).filter((f) => !f.endsWith('.deshacer.sql')).sort();
+  const { rows } = await ctx.pool.query('SELECT name FROM schema_migration ORDER BY name');
+  expect(rows.map((r) => `${r.name}.sql`)).toEqual(files);
+  expect(new Set(files.map((f) => f.slice(0, 3))).size).toBe(files.length);
+  // The rules of deploy/comun.sh, which refuses to publish the others.
+  for (const file of files) {
+    expect(file).toMatch(/^\d{3}-[a-z0-9-]+\.sql$/);
+    expect(script(file).match(/^\s*(begin|commit|rollback|abort|start\s+transaction)\b[^$]*?;/gim)).toEqual(['BEGIN;', 'COMMIT;']);
+  }
+});
 
 it('001 leaves a database like schema.sql, without writing any deck', async () => {
   const [fresh, rows] = [await definition(), await decks()];

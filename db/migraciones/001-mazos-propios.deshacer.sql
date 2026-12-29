@@ -4,4 +4,5 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 ALTER TABLE memora.deck ALTER COLUMN subject_id SET NOT NULL;
 ALTER TABLE memora.deck DROP CONSTRAINT IF EXISTS deck_personal_is_private;
+DELETE FROM memora.schema_migration WHERE name = '001-mazos-propios';
 COMMIT;

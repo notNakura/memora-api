@@ -158,21 +158,23 @@ La primera vez:
 
 Después:
 
-- **Actualizar:** `git pull` y `deploy/publicar.sh`. Guarda una copia de la base antes, y si la versión nueva no arranca vuelve a
-  la anterior.
-- **Volver a otra versión:** `deploy/publicar.sh <commit de main>`.
+- **Actualizar:** `git pull` y `deploy/publicar.sh`. Guarda una copia de la base, le aplica las migraciones que falten y arranca la
+  versión nueva; si no arranca, vuelve a la anterior.
+- **Volver a otra versión:** `deploy/publicar.sh <commit de main>`. No deshace migraciones: la versión anterior funciona con la base
+  migrada.
 - **Copias:** quedan las 14 últimas diarias y las 14 últimas de antes de publicar en `~/backups/memora`, en el mismo servidor: no protegen si se pierde el servidor entero.
-  `deploy/restaurar.sh <archivo>` pone una en lugar de la base actual.
+  `deploy/restaurar.sh <archivo>` pone una en lugar de la base actual, con las migraciones de la versión en uso que le falten.
 - **Cambiar `api.env`** (por ejemplo, el correo): vuelve a ejecutar `deploy/publicar.sh`.
-- **Cambios en `db/schema.sql`:** la base publicada ya no se crea de nuevo, así que cada cambio tiene su propio SQL en
-  `db/migraciones`, en orden, y se aplica antes de publicar la versión que lo usa. Primero guarda una copia:
-
-  ```bash
-  deploy/respaldar.sh antes-de-migrar
-  docker exec -i memora-prod-db-1 psql -U memora -d memora -v ON_ERROR_STOP=1 < db/migraciones/001-mazos-propios.sql
-  ```
-
-  Una copia anterior a la migración la necesita otra vez después de `deploy/restaurar.sh`.
+- **Cambios en `db/schema.sql`:** la base publicada ya no se crea de nuevo, así que cada cambio lleva su migración, que se aplica sola
+  al publicar. `memora.schema_migration` guarda cuáles tiene cada base. Una migración nueva:
+  - Es `db/migraciones/NNN-nombre.sql`, con el número siguiente, y agrega su fila a `schema_migration` en `db/schema.sql`.
+  - Nombra las tablas con su esquema (`memora.deck`) y funciona también con la versión anterior de la API, que sigue en marcha
+    mientras se aplica y a la que se vuelve si la nueva falla.
+  - Solo puede llevar `BEGIN;` y `COMMIT;` al principio y al final, cada uno en su línea. Todas las que falten van en una sola
+    transacción: si una falla no queda ninguna, no se publica nada y sigue la versión anterior.
+  - Su `NNN-nombre.deshacer.sql`, si lo tiene, nunca se aplica solo. Para usarlo, primero se publica una versión que no traiga la
+    migración (con una que la traiga se aplicaría otra vez) y después se ejecuta a mano; borra también su fila del registro.
+- **Probar estos scripts:** `deploy/probar.sh` prueba el último commit con un proyecto desechable, sin tocar lo publicado.
 - **Herramienta interna** (abajo): `docker exec -it memora-prod-api-1 node dist/src/platform/main.js instituciones`.
 
 ## Suspender una institución o bloquear una cuenta
