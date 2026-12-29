@@ -15,6 +15,7 @@ import { createImageLimiters, imagesRouter } from './images/images.routes.js';
 import { institutionsRouter } from './institutions/institutions.routes.js';
 import { createInstitutionsService } from './institutions/institutions.service.js';
 import { createJoinLimiters } from './institutions/join-codes.js';
+import { invitationPage } from './invitation/page.js';
 import { meRouter } from './me/me.routes.js';
 import { sectionsRouter } from './sections/sections.routes.js';
 import { createSectionsService } from './sections/sections.service.js';
@@ -46,7 +47,7 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   const users = createUserRepository(pool);
   const codes = createEmailCodes(config.jwtSecret);
   const mailer = deps.mailer ?? (config.mail ? new SmtpMailer(config.mail) : new ConsoleMailer());
-  const auth = createAuthService({ pool, users, codes, tokens, mailer });
+  const auth = createAuthService({ pool, users, codes, tokens, mailer, supportEmail: config.supportEmail });
   const resets = createPasswordResetService({ pool, users, codes, mailer });
 
   const app = express();
@@ -71,6 +72,7 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   app.get('/health', (_req, res) => {
     res.json({ ok: true });
   });
+  app.get('/u/:code', invitationPage);
   const authLimits = createAuthLimiters(rateLimits, deps.now);
   app.use(authRouter(auth, resets, authLimits));
   app.use(meRouter(auth));
@@ -81,7 +83,7 @@ export function createApp(config: Config, pool: Pool, deps: AppDeps = {}) {
   app.use(scopedRouter({ auth, pool }));
   app.use(academicRouter({ auth, pool }));
   app.use(adminRouter({ auth, resets, limits: authLimits, pool }));
-  app.use(teacherRouter({ auth, pool }));
+  app.use(teacherRouter({ auth, pool, publicUrl: config.publicUrl }));
   app.use(reportsRouter({ auth, pool }));
   app.use(assessmentsRouter({ auth, pool }));
 

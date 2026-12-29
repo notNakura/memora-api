@@ -26,6 +26,11 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     res.status(400).json({ error: { code: 'INVALID_JSON', message: 'La solicitud no es válida.' } });
     return;
   }
+  // An address with a broken % sequence.
+  if (err instanceof URIError) {
+    res.status(400).json({ error: { code: 'INVALID_URL', message: 'La dirección no es válida.' } });
+    return;
+  }
   if (err?.type === 'entity.too.large') {
     res
       .status(413)

@@ -66,6 +66,8 @@ export async function createTestContext(
     accessTokenTtl: '15m',
     refreshTokenTtl: '30d',
     mail: null,
+    publicUrl: 'https://servidor.ejemplo:10000',
+    supportEmail: null,
     ...overrides,
   };
   const mail = createFakeMailer();

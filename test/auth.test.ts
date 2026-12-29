@@ -1,6 +1,7 @@
 import { SignJWT } from 'jose';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from '../src/app.js';
 import { deleteStaleUnverifiedAccounts } from '../src/auth/cleanup.js';
 import { createTestContext, validProfile } from './helpers.js';
 
@@ -621,7 +622,10 @@ describe('POST /auth/login', () => {
     await ctx.pool.query('UPDATE app_user SET is_active = FALSE WHERE email = $1', [email]);
     const res = await login(email);
     expect(res.status).toBe(403);
-    expect(res.body.error.code).toBe('ACCOUNT_DISABLED');
+    expect(res.body.error).toEqual({ code: 'ACCOUNT_DISABLED', message: 'Tu cuenta está desactivada. Comunícate con el equipo de Memora.' });
+    const app = createApp({ ...ctx.config, supportEmail: 'ayuda@example.com' }, ctx.pool, { rateLimits: 'off' });
+    const withSupport = await request(app).post('/auth/login').send({ email, password: PASSWORD });
+    expect(withSupport.body.error.message).toBe('Tu cuenta está desactivada. Escribe a ayuda@example.com.');
   });
 });
 

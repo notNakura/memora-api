@@ -46,7 +46,7 @@ async function platformAdminId(client: PoolClient, email: string): Promise<numbe
   return rows[0].id;
 }
 
-export function createPlatformService(pool: Pool) {
+export function createPlatformService(pool: Pool, supportEmail: string | null = null) {
   const findInstitution = async (id: number): Promise<InstitutionSummary> => {
     const { rows } = await pool.query<InstitutionSummary>(`${SUMMARY} WHERE i.institution_id = $1`, [id > MAX_ID ? 0 : id]);
     if (!rows[0]) throw new PlatformError('No hay ninguna institución con ese número.');
@@ -93,10 +93,12 @@ export function createPlatformService(pool: Pool) {
         );
         if (!rows[0]) return false;
         // The reason stays in the log: it may say who complained.
-        const name = `«${fit(rows[0].name, 70)}»`;
-        const [title, body] = suspended
-          ? ['Institución suspendida', `${name} quedó en solo lectura por decisión del equipo de Memora. Escribe a soporte@memora.app para revisar el caso.`]
-          : ['Institución reactivada', `${name} vuelve a funcionar con normalidad.`];
+        const contact = supportEmail ? `Escribe a ${supportEmail}` : 'Comunícate con el equipo';
+        const [title, text] = suspended
+          ? ['Institución suspendida', ` quedó en solo lectura por decisión del equipo de Memora. ${contact} para revisar el caso.`]
+          : ['Institución reactivada', ' vuelve a funcionar con normalidad.'];
+        // notification.body holds 200 characters, and the address may be long.
+        const body = `«${fit(rows[0].name, Math.min(70, 198 - text.length))}»${text}`;
         for (const adminId of await institutionAdminIds(client, id)) {
           await notifyMember(client, adminId, title, body, 'instituciones');
         }
