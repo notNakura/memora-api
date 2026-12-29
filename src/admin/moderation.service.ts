@@ -124,6 +124,18 @@ const parseJson = (text: string | null) => {
   }
 };
 
+/** Done for one student: their reason may say something about their health, so it is saved but not read in the log. */
+const PERSONAL_REASON = ['exception_granted', 'unit_unlocked'];
+
+const auditValue = (action: string, text: string | null) => {
+  const value = parseJson(text);
+  if (!PERSONAL_REASON.includes(action)) return value;
+  // A value that is not an object could be the reason itself.
+  if (typeof value !== 'object' || value === null) return null;
+  const { reason: _reason, ...rest } = value as Record<string, unknown>;
+  return rest;
+};
+
 async function closeReports(
   client: PoolClient,
   where: { deckId?: number; cardId?: number },
@@ -400,8 +412,8 @@ export function createModerationService(pool: Pool) {
         action: r.action,
         tableName: r.table_name,
         recordId: r.record_id,
-        oldValue: parseJson(r.old_value),
-        newValue: parseJson(r.new_value),
+        oldValue: auditValue(r.action, r.old_value),
+        newValue: auditValue(r.action, r.new_value),
       }));
       const targets = await auditTargets(pool, institutionId, entries);
       return {

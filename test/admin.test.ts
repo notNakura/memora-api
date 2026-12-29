@@ -1084,6 +1084,20 @@ describe('what each entry of the log was about (screen 37)', () => {
     );
   });
 
+  it('does not send the reason of the extra time nor of an unlocked unit, which may be about health', async () => {
+    const inst = await insertInstitution();
+    const [id, admin] = [inst.institutionId, inst.admin.id];
+    await log(id, admin, 'exception_granted', 'assessment_exception', '1-1', { extraTimeSec: 300, reason: 'Consulta' }, { extraTimeSec: 600, reason: 'Reposo' });
+    await log(id, admin, 'unit_unlocked', 'unit_unlock', '1-1', null, { unitId: 1, reason: 'Reposo' });
+    await log(id, admin, 'institution_suspended', 'institution', `${id}`, null, { reason: 'Falta de pago' });
+    const { body } = await as(inst.admin).get(`${base(id)}/audit`);
+    expect(body.entries.map((e: { oldValue: unknown; newValue: unknown }) => [e.oldValue, e.newValue]).reverse()).toEqual([
+      [{ extraTimeSec: 300 }, { extraTimeSec: 600 }],
+      [null, { unitId: 1 }],
+      [null, { reason: 'Falta de pago' }],
+    ]);
+  });
+
   it('names nothing of another institution nor a private deck, and stands ids that lead nowhere', async () => {
     const [w, other] = [await world(), await world()];
     for (const e of entriesFor(other)) await log(w.inst.institutionId, w.inst.admin.id, ...e);
