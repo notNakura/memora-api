@@ -15,6 +15,7 @@ export const REASONS = {
   early: 'La evaluación todavía no había abierto cuando empezaste el intento.',
   late: 'La evaluación ya había cerrado cuando empezaste el intento.',
   noRetake: 'Todavía no tienes un segundo intento en esta evaluación.',
+  answersSeen: 'Llegó después de que viste las respuestas correctas del primero.',
   attemptTaken: 'Ese intento ya se había registrado.',
   attemptFinished: 'Ese intento ya había terminado: no admite más respuestas.',
   attemptVoided: 'Este intento se anuló en tu sección y ya no cuenta. Mira en Evaluar si puedes presentar la evaluación otra vez.',

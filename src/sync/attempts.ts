@@ -5,6 +5,7 @@ import { hadFirstVoided, isVoided } from '../assessments/voided-attempts.js';
 import { keptOption, reviewedCard } from '../decks/asked-cards.js';
 import { STUDIABLE_CARDS } from '../decks/visibility.js';
 import { notifyGraded } from '../notices/notices.js';
+import { sawAnswersAfter } from './failed-questions.js';
 import { PHONE_DATE, REASONS, reject } from './rejections.js';
 
 type Payload = Record<string, unknown>;
@@ -42,9 +43,10 @@ export async function assertNotVoided(client: PoolClient, attemptId: unknown, us
  * Never a draft. Valid when it started after the opening and before the closing date, or the one granted to this student
  * if it is later, however late it arrives (rule 2 of docs/07_sincronizacion.md). When a first attempt was voided, its
  * phone may also bring a second one that followed it: that one does not follow the first attempt that counts now.
+ * A second one from before a closing is refused once the student was shown what they failed after that closing.
  */
 async function assertAllowed(client: PoolClient, payload: Payload, userId: number) {
-  const { rows } = await client.query<Record<'allowed' | 'diagnostic' | 'suspended' | 'early' | 'late' | 'retake', boolean>>(
+  const { rows } = await client.query<Record<'allowed' | 'diagnostic' | 'suspended' | 'early' | 'late' | 'retake' | 'seen', boolean>>(
     `SELECT a.status <> 'draft' AND (a.type = 'diagnostic' OR EXISTS (
                SELECT 1 FROM enrollment e
                 WHERE e.section_id = a.section_id AND e.student_id = $2 AND e.status = 'active')) AS allowed,
@@ -56,7 +58,9 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
                   AND t.attempt_number = 1 AND t.mastery_pct < a.min_mastery * 100
                   AND NOT EXISTS (SELECT 1 FROM reinforcement_plan p WHERE p.attempt_id = t.attempt_id AND NOT p.is_completed)
                   AND ($3::timestamp >= t.finished_at OR NOT ${hadFirstVoided('a.assessment_id', '$2')})
-            ) AS retake
+            ) AS retake,
+            EXISTS (SELECT 1 FROM attempt t WHERE t.assessment_id = a.assessment_id AND t.student_id = $2
+                       AND t.attempt_number = 1 AND ${sawAnswersAfter('t.attempt_id', '$3::timestamp')}) AS seen
        FROM assessment a
        JOIN deck d ON d.deck_id = a.deck_id
        LEFT JOIN subject s ON s.subject_id = d.subject_id -- a personal deck has none
@@ -74,6 +78,7 @@ async function assertAllowed(client: PoolClient, payload: Payload, userId: numbe
   if (row.early) reject(REASONS.early);
   if (row.late) reject(REASONS.late);
   if (isRetake(payload) && !row.retake) reject(REASONS.noRetake);
+  if (isRetake(payload) && row.seen) reject(REASONS.answersSeen);
 }
 
 export const isRetake = (payload: Payload) => payload.attempt_number === 2;

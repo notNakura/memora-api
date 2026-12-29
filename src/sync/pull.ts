@@ -13,12 +13,14 @@
 // Personal decks (deck.subject_id NULL) and everything about them are sent only to a phone that asks for them: the
 // application up to version 2 has deck.subject_id NOT NULL, and a single row would make its whole download fail.
 // Never sent: email_code, audit_log, app_user.password_hash, other people's private rows. Of audit_log only the ids of the
-// person's own voided attempts leave, as `voided_attempt`.
+// person's own voided attempts leave, as `voided_attempt`. Of answer only the failed ones leave, as `failed_question`, to an
+// application that asks for them and when no attempt is left (src/sync/failed-questions.ts).
 import type { Pool, PoolClient } from 'pg';
 import { VOIDED_ATTEMPTS } from '../assessments/voided-attempts.js';
 import { rollback } from '../db.js';
 import { isAskedCopy, reviewedCard } from '../decks/asked-cards.js';
 import { publicName, VISIBLE_DECKS, VISIBLE_INSTITUTION_DECKS } from '../decks/visibility.js';
+import { FAILED_QUESTIONS } from './failed-questions.js';
 
 /**
  * SQL condition over the diagnostic `a`: the one the caller started, whatever happened to it later, or the current one of
@@ -152,7 +154,7 @@ export async function pullChanges(
   pool: Pool,
   userId: number,
   since: string | null,
-  { personalDecks = false }: { personalDecks?: boolean } = {},
+  { personalDecks = false, failedQuestions = false }: { personalDecks?: boolean; failedQuestions?: boolean } = {},
 ): Promise<PullResult> {
   const scope = scopeOf(personalDecks);
   const client = await pool.connect();
@@ -175,6 +177,7 @@ export async function pullChanges(
     );
     // Not a table of the phone: the attempts it has to forget, answers and queued changes included.
     tables.voided_attempt = (await client.query(VOIDED_ATTEMPTS, [userId])).rows;
+    if (failedQuestions) tables.failed_question = (await client.query(`${scope} ${FAILED_QUESTIONS}`, [userId])).rows;
     await client.query('COMMIT');
     return { cursor: rows[0].cursor, tables };
   } catch (err) {
