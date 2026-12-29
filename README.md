@@ -54,6 +54,10 @@ con zod, correo por SMTP (nodemailer) y pruebas con Vitest y Supertest.
 - Calificación de los intentos en el servidor a partir de las opciones elegidas. Un intento vale si empezó antes del
   cierre, aunque llegue después, y la nota solo se envía al estudiante si el profesor decidió mostrarla.
   Si la evaluación lo indica, cada acierto cuenta como Bien y cada fallo devuelve la tarjeta a Aprendiendo.
+- Qué falló cada persona (`GET /sync/pull?failedQuestions=true`, tabla `failed_question`): las preguntas falladas de sus intentos
+  con lo que eligió, solo cuando ya no le queda ningún intento posible en esa evaluación (`src/sync/failed-questions.ts`). Si es
+  porque cerró para ella, queda anotado sin que salga en la bitácora de la institución, y desde entonces no se acepta un segundo
+  intento que diga haber empezado antes de ese cierre. Sin el parámetro, que la aplicación hasta la versión 2 no envía, nada cambia.
 - Tiempo extra o reapertura para un estudiante, con su justificación en la bitácora.
 - Notas de una evaluación para su profesor (`GET /institutions/:id/assessments/:id/grades`) y el mismo listado en CSV
   para Excel (`…/grades.csv`). Si hay dos intentos, cuenta el de mayor dominio. También se consultan las de secciones
