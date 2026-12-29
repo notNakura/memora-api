@@ -10,13 +10,15 @@
 //   * every other table is sent in full on each pull: they have no updated_at, are small per user, and
 //     carry statuses (institution.status, membership.status, enrollment.status, assessment.status...) that
 //     change in place, so a created-at filter would miss suspensions and removals.
+// Personal decks (deck.subject_id NULL) and everything about them are sent only to a phone that asks for them: the
+// application up to version 2 has deck.subject_id NOT NULL, and a single row would make its whole download fail.
 // Never sent: email_code, audit_log, app_user.password_hash, other people's private rows. Of audit_log only the ids of the
 // person's own voided attempts leave, as `voided_attempt`.
 import type { Pool, PoolClient } from 'pg';
 import { VOIDED_ATTEMPTS } from '../assessments/voided-attempts.js';
 import { rollback } from '../db.js';
 import { isAskedCopy, reviewedCard } from '../decks/asked-cards.js';
-import { publicName, VISIBLE_DECKS } from '../decks/visibility.js';
+import { publicName, VISIBLE_DECKS, VISIBLE_INSTITUTION_DECKS } from '../decks/visibility.js';
 
 /**
  * SQL condition over the diagnostic `a`: the one the caller started, whatever happened to it later, or the current one of
@@ -31,7 +33,7 @@ const DIAGNOSTIC_FOR_CALLER = `(CASE WHEN EXISTS (
           WHERE x.student_id = $1 AND c.deck_id = a.deck_id AND x.status <> 'new') END)`;
 
 /** What the phone keeps, on top of what the caller can see. */
-export const SCOPE = `${VISIBLE_DECKS},
+const scopeOf = (personal: boolean) => `${personal ? VISIBLE_DECKS : VISIBLE_INSTITUTION_DECKS},
 -- What the caller studies: their own decks and those subscribed or assigned, only while they can see them (RF-07).
 my_deck AS (
   SELECT d.deck_id FROM deck d
@@ -57,13 +59,17 @@ my_card AS (
       OR c.card_id IN (SELECT card_id FROM question WHERE assessment_id IN (SELECT assessment_id FROM my_assessment)))
 ),
 -- The caller's own progress counts only inside institutions where they are still an active member (a
--- removed institution's data must not come back to the phone).
-inst_deck AS (SELECT deck_id FROM deck WHERE subject_id IN (SELECT subject_id FROM my_subject)),
+-- removed institution's data must not come back to the phone), and in their personal decks.
+inst_deck AS (
+  SELECT deck_id FROM deck
+   WHERE subject_id IN (SELECT subject_id FROM my_subject)${personal ? ' OR (subject_id IS NULL AND author_id = $1)' : ''}
+),
 my_attempt AS (
   SELECT t.attempt_id FROM attempt t JOIN assessment a ON a.assessment_id = t.assessment_id
   WHERE t.student_id = $1 AND a.deck_id IN (SELECT deck_id FROM inst_deck)
 )
 `;
+export const SCOPE = scopeOf(true);
 
 /** The caller is the author of the deck or the teacher of the section of the deck_endorsement row `t`. */
 const ENDORSEMENT_PARTY = `(EXISTS (SELECT 1 FROM deck d WHERE d.deck_id = t.deck_id AND d.author_id = $1)
@@ -129,18 +135,24 @@ const OVERLAP_MINUTES = 5;
 
 export type PullResult = { cursor: string; tables: Record<string, Record<string, unknown>[]> };
 
-async function selectRows(client: PoolClient, table: string, where: string, params: unknown[]) {
+async function selectRows(client: PoolClient, scope: string, table: string, where: string, params: unknown[]) {
   const strip = (PRIVATE_COLUMNS[table] ?? []).map((c) => ` - '${c}'`).join('');
   const computed = COMPUTED[table] ? ` || ${COMPUTED[table]}` : '';
   // to_jsonb keeps TIMESTAMP values as naive ISO text (no time zone shift) and booleans as JSON booleans.
   const { rows } = await client.query<{ row: Record<string, unknown> }>(
-    `${SCOPE} SELECT to_jsonb(t)${strip}${computed} AS row FROM ${table} t WHERE ${where}`,
+    `${scope} SELECT to_jsonb(t)${strip}${computed} AS row FROM ${table} t WHERE ${where}`,
     params,
   );
   return rows.map((r) => r.row);
 }
 
-export async function pullChanges(pool: Pool, userId: number, since: string | null): Promise<PullResult> {
+export async function pullChanges(
+  pool: Pool,
+  userId: number,
+  since: string | null,
+  { personalDecks = false }: { personalDecks?: boolean } = {},
+): Promise<PullResult> {
+  const scope = scopeOf(personalDecks);
   const client = await pool.connect();
   try {
     // One snapshot for every table and the cursor.
@@ -150,10 +162,11 @@ export async function pullChanges(pool: Pool, userId: number, since: string | nu
     );
     const tables: PullResult['tables'] = {};
     for (const [table, where] of Object.entries(FULL_TABLES)) {
-      tables[table] = await selectRows(client, table, where, [userId]);
+      tables[table] = await selectRows(client, scope, table, where, [userId]);
     }
     tables.notification = await selectRows(
       client,
+      scope,
       'notification',
       `t.user_id = $1 AND ($2::timestamp IS NULL OR t.created_at > $2::timestamp - INTERVAL '${OVERLAP_MINUTES} minutes')`,
       [userId, since],

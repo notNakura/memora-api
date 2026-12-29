@@ -22,8 +22,11 @@ const EVER_ACTIVE = (table: 'membership' | 'enrollment', status: string, recordI
  * they are assigned to one of the caller's sections, or author and caller share a section of that subject.
  * With `ever` it also counts the memberships, enrollments and teachers that ended, and the decks hidden or deleted
  * since: what the caller may have seen at some point.
+ * A personal deck has no subject, so it hangs from no institution: only its author sees it, member of one or not. Every
+ * query of an institution reaches its decks through the subject, which leaves the personal ones out. Without `personal`
+ * its author does not get them either.
  */
-const deckScope = (ever: boolean, user = '$1') => {
+const deckScope = (ever: boolean, user = '$1', personal = true) => {
   const member = ever ? EVER_ACTIVE('membership', 'm.status', 'm.membership_id::text') : `m.status = 'active'`;
   const enrolled = ever
     ? EVER_ACTIVE('enrollment', 'e.status', `e.section_id || '-' || e.student_id`)
@@ -43,7 +46,8 @@ my_section AS (
 ),
 visible_deck AS (
   SELECT d.deck_id FROM deck d
-  WHERE d.subject_id IN (SELECT subject_id FROM my_subject)${ever ? '' : ' AND NOT d.is_deleted'}
+  WHERE ${personal ? `(d.subject_id IS NULL AND d.author_id = ${user}${ever ? '' : ' AND NOT d.is_deleted'}) OR ` : ''}
+    d.subject_id IN (SELECT subject_id FROM my_subject)${ever ? '' : ' AND NOT d.is_deleted'}
     AND (d.author_id = ${user} OR (${ever ? '' : 'NOT d.is_hidden AND '}d.visibility <> 'private' AND (
       d.visibility = 'institution'
       OR d.deck_id IN (SELECT deck_id FROM deck_assignment WHERE section_id IN (SELECT section_id FROM my_section))
@@ -57,6 +61,7 @@ visible_deck AS (
 };
 
 export const VISIBLE_DECKS = deckScope(false);
+export const VISIBLE_INSTITUTION_DECKS = deckScope(false, '$1', false);
 
 /** SQL condition over the columns of an outer query: this person can see this deck. */
 export const canSeeDeck = (user: string, deck: string) =>

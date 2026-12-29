@@ -159,7 +159,7 @@ CREATE TABLE unit_unlock (
 CREATE TABLE deck (
     deck_id         SERIAL        PRIMARY KEY,
     author_id       INT           NOT NULL REFERENCES app_user(user_id),
-    subject_id      INT           NOT NULL REFERENCES subject(subject_id),
+    subject_id      INT           REFERENCES subject(subject_id),  -- NULL: mazo propio, solo para su autor y sin institución
     source_deck_id  INT           REFERENCES deck(deck_id) ON DELETE SET NULL,  -- mazo del que se copió
     client_id       UUID,         -- generado en el teléfono: reintentar la creación no duplica el mazo
     name            VARCHAR(100)  NOT NULL,
@@ -170,7 +170,8 @@ CREATE TABLE deck (
     is_deleted      BOOLEAN       NOT NULL DEFAULT FALSE,   -- eliminación lógica
     created_at      TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (author_id, client_id)
+    UNIQUE (author_id, client_id),
+    CONSTRAINT deck_personal_is_private CHECK (subject_id IS NOT NULL OR visibility = 'private')  -- sin materia no se publica ni se asigna
 );
 
 CREATE TABLE deck_endorsement (

@@ -130,6 +130,12 @@ export const createDeckSchema = z.object({
   cards: z.array(cardFields.superRefine(checkCard).transform(withBack), { error: noCards }).min(1, noCards).max(MAX_CARDS, tooMany),
 });
 
+/** For its author alone: no subject, and with it no units. The service refuses any other visibility. */
+export const createPersonalDeckSchema = createDeckSchema.extend({
+  subjectId: z.null('Un mazo propio no lleva materia.').default(null),
+  visibility: visibility.default('private'),
+});
+
 /** Only what is sent changes. A card with cardId replaces that card, without it is added. */
 export const updateDeckSchema = z
   .object({
@@ -162,6 +168,7 @@ export const updateDeckSchema = z
 
 export type CatalogQuery = z.output<typeof catalogQuery>;
 export type NewDeck = z.output<typeof createDeckSchema>;
+export type PersonalDeck = z.output<typeof createPersonalDeckSchema>;
 export type DeckPatch = z.output<typeof updateDeckSchema>;
 export type CardInput = DeckPatch['cards'][number];
 

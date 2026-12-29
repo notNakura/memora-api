@@ -1,5 +1,5 @@
 // Images of the cards (RF-05). They travel apart from the decks, whose JSON only names them. The upload belongs to the
-// active institution, like the editor; the download does not, like /sync/pull, which brings the cards of all of them.
+// active institution, like the editor, or to nobody's for a personal deck (/me/images); the download does not, like /sync/pull, which brings the cards of all of them.
 import express, { type RequestHandler, Router } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
@@ -37,11 +37,7 @@ export function imagesRouter({ auth, pool, limits }: Deps): Router {
   const scoping = createScoping(pool);
   const images = createImagesService(pool);
 
-  router.post(
-    '/institutions/:institutionId/images',
-    requireAuth(auth),
-    scoping.requireInstitution({ param: 'institutionId' }),
-    scoping.requireRole('student', 'teacher'),
+  const upload: RequestHandler[] = [
     countIn(limits.uploadsPerUser),
     // Any Content-Type: what counts is what the file is.
     express.raw({ type: () => true, limit: '1mb' }),
@@ -49,7 +45,15 @@ export function imagesRouter({ auth, pool, limits }: Deps): Router {
       const { created, image } = await images.upload(req.userId!, req.body);
       res.status(created ? 201 : 200).json({ image });
     },
+  ];
+  router.post(
+    '/institutions/:institutionId/images',
+    requireAuth(auth),
+    scoping.requireInstitution({ param: 'institutionId' }),
+    scoping.requireRole('student', 'teacher'),
+    ...upload,
   );
+  router.post('/me/images', ...requireCompleteProfile(auth), ...upload);
 
   // It keeps the app-wide no-store: a cache of the phone would give it to another account, or after losing the deck.
   router.get('/images/:imageId', ...requireCompleteProfile(auth), countIn(limits.downloadsPerUser), async (req, res) => {

@@ -45,7 +45,7 @@ async function copyOptions(client: PoolClient, fromCardId: number, toCardId: num
  */
 export async function keepAskedCards(
   client: PoolClient,
-  actor: { userId: number; institutionId: number },
+  actor: { userId: number; institutionId: number | null },
   cardIds: number[],
 ): Promise<Set<number>> {
   const { rows } = await client.query<{ question_id: number; card_id: number; type: 'diagnostic' | 'teacher' }>(ASKED, [cardIds]);
